@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { Game, emptyCmd } from '../src/sim/game.js';
 import { TICK_DT } from '../src/sim/constants.js';
 import { isEnemy } from '../src/sim/combat.js';
-import { sanitizeCmd, cleanName, packOwn, packOther, packDrops, roomMode, pickRoom } from '../src/net/protocol.js';
+import {
+  sanitizeCmd, cleanName, cleanServerName, cleanRegion, packOwn, packOther, packDrops,
+  roomMode, roomRegion, publicRoomId, makeCustomRoomId, pickRoom, REGIONS, OFFICIAL_ROOMS,
+} from '../src/net/protocol.js';
 import { createClientState, enqueueCmds, nextStepsForClient, LagHistory, MAX_CATCHUP_TICKS } from '../src/net/server.js';
 import { YARD } from '../src/maps/yard.js';
 
@@ -180,4 +183,36 @@ test('server cmd queue blocks speedhacking and never invents phantom shots durin
   assert.equal(g.drainEvents().filter((e) => e.type === 'shot').length, 0);
   // Debt must be capped at MAX_CATCHUP_TICKS.
   assert.ok(g.time - c.cmdTime <= (MAX_CATCHUP_TICKS + 0.5) * TICK_DT);
+});
+
+test('regions, official rooms, custom room ids, and region-aware pickRoom', () => {
+  assert.equal(REGIONS.length, 4);
+  assert.equal(OFFICIAL_ROOMS.length, 12);
+  assert.equal(cleanRegion('wnam'), 'wnam');
+  assert.equal(cleanRegion('bogus'), 'enam');
+
+  // Legacy unprefixed public rooms map to US East; prefixed rooms map to their region.
+  assert.equal(publicRoomId('ffa', 'enam'), 'public');
+  assert.equal(publicRoomId('teams', 'enam'), 'public-teams');
+  assert.equal(publicRoomId('ffa', 'wnam'), 'wnam-public');
+  assert.equal(publicRoomId('teams', 'apac'), 'apac-public-teams');
+  assert.equal(roomRegion('public'), 'enam');
+  assert.equal(roomRegion('wnam-public-teams'), 'wnam');
+  assert.equal(roomRegion('apac-a1b2c3d4-gungame'), 'apac');
+  assert.equal(roomMode('apac-a1b2c3d4-gungame'), 'gungame');
+
+  // Custom room IDs embed both region and mode cleanly.
+  const id = makeCustomRoomId('wnam', 'teams', 'ab12cd34');
+  assert.equal(id, 'wnam-ab12cd34-teams');
+  assert.equal(roomRegion(id), 'wnam');
+  assert.equal(roomMode(id), 'teams');
+
+  // Region-aware pickRoom stays within the chosen region.
+  assert.equal(pickRoom('ffa', { 'wnam-public': 0, 'wnam-public-teams': 3 }, 'wnam'), 'wnam-public-teams');
+  assert.equal(pickRoom('ffa', { 'wnam-public': 1, 'wnam-public-teams': 5 }, 'wnam'), 'wnam-public');
+
+  // Server name sanitization strips markup and caps length.
+  assert.equal(cleanServerName('<script>NYC + China!</script>'), 'scriptNYC + China!/script');
+  assert.equal(cleanServerName('   '), 'Custom Server');
+  assert.ok(cleanServerName('x'.repeat(60)).length <= 28);
 });

@@ -510,3 +510,90 @@ body.touch .hud-br { bottom: auto; top: 18px; }
 body.touch #slots { display: none; }
 body:not(.touch) #nade-chip { display: none; }
 body:not(.touch) #bomb-tag { display: none; }
+
+/* ---------- Server Browser ---------- */
+.btn.online-sub { background: rgba(94, 200, 255, .14); color: #9be0ff; border: 1px solid rgba(94, 200, 255, .32); padding: 11px 16px; font-size: 14px; }
+.btn.online-sub:hover { background: rgba(94, 200, 255, .24); color: #fff; }
+#servers { background: rgba(8, 10, 14, 0.62); backdrop-filter: blur(5px); z-index: 25; }
+.servers-card { width: min(760px, 100%); max-height: calc(100vh - 32px); display: flex; flex-direction: column; text-align: left; padding: 22px 24px 20px; }
+.srv-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.srv-head h2 { margin: 0; font-size: 28px; }
+.srv-x { width: 34px; height: 34px; border-radius: 10px; border: 1px solid var(--line); background: rgba(255,255,255,.06); color: var(--muted); font: 700 22px/1 var(--body); cursor: pointer; }
+.srv-x:hover { background: rgba(255,255,255,.14); color: var(--text); }
+.srv-tabs { margin-bottom: 12px; }
+.srv-regions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.srv-reg-btn {
+  display: inline-flex; align-items: center; gap: 6px; padding: 7px 11px; border-radius: 10px;
+  border: 1px solid var(--line); background: rgba(255,255,255,.05); color: var(--muted);
+  font: 700 12.5px var(--body); cursor: pointer; transition: background .12s, border-color .12s, color .12s;
+}
+.srv-reg-btn:hover { color: var(--text); background: rgba(255,255,255,.1); }
+.srv-reg-btn.on { color: var(--text); border-color: #5ec8ff; background: rgba(94, 200, 255, .16); }
+.srv-reg-btn .ping { font-variant-numeric: tabular-nums; font-size: 11px; opacity: .9; }
+.srv-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+.srv-modes { display: flex; gap: 4px; flex-wrap: wrap; }
+.srv-pill {
+  padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); background: rgba(255,255,255,.04);
+  color: var(--muted); font: 800 11px var(--body); letter-spacing: .8px; cursor: pointer;
+}
+.srv-pill:hover { color: var(--text); background: rgba(255,255,255,.1); }
+.srv-pill.on { color: var(--text); background: rgba(255,255,255,.14); border-color: rgba(255,255,255,.24); }
+.srv-ref { color: #9be0ff; border-color: rgba(94, 200, 255, .3); }
+.srv-table-wrap { flex: 1; min-height: 200px; max-height: 360px; overflow-y: auto; border: 1px solid var(--line); border-radius: 12px; background: rgba(0,0,0,.24); }
+.srv-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.srv-table th { position: sticky; top: 0; background: #161b24; color: var(--muted); font-size: 10.5px; letter-spacing: 1px; text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); z-index: 1; }
+.srv-table td { padding: 9px 10px; border-bottom: 1px solid rgba(255,255,255,.05); font-weight: 600; vertical-align: middle; }
+.srv-table tr.srv-row { cursor: pointer; transition: background .1s; }
+.srv-table tr.srv-row:hover td { background: rgba(94, 200, 255, .08); }
+.srv-table tr.srv-live td:first-child { color: #fff; }
+.srv-table th.num, .srv-table td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.srv-name { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.srv-badge { padding: 2px 6px; border-radius: 5px; font: 800 9.5px var(--body); letter-spacing: .6px; text-transform: uppercase; }
+.srv-badge.official { background: rgba(255, 210, 63, .16); color: var(--accent); }
+.srv-badge.custom { background: rgba(94, 200, 255, .18); color: #86d7ff; }
+.srv-badge.filter { background: rgba(255, 255, 255, .1); color: var(--muted); }
+.srv-players.live { color: #b8ffbf; font-weight: 800; }
+.srv-players.full { color: #ff8a8a; font-weight: 800; }
+.ping.good { color: #b8ffbf; }
+.ping.ok { color: #ffe58a; }
+.ping.bad { color: #ff8a8a; }
+.ping.muted { color: var(--muted); }
+.srv-join-btn {
+  padding: 5px 12px; border-radius: 8px; border: 0; background: #5ec8ff; color: #042033;
+  font: 800 11.5px var(--body); letter-spacing: .8px; cursor: pointer;
+}
+.srv-join-btn:hover { background: #86d7ff; }
+.srv-join-btn:disabled { opacity: .4; cursor: not-allowed; }
+.srv-empty { padding: 32px 16px; text-align: center; color: var(--muted); font-size: 13.5px; font-weight: 600; }
+.srv-code-row { display: flex; gap: 8px; margin-top: 10px; align-items: center; }
+.srv-code-row input { flex: 1; min-width: 0; }
+.srv-code-row .btn { width: auto; margin: 0; padding: 10px 18px; }
+
+/* Create Server form */
+#srv-create { display: flex; flex-direction: column; gap: 10px; overflow-y: auto; }
+.cs-field { display: flex; flex-direction: column; gap: 6px; }
+.cs-field > label { font-size: 11.5px; font-weight: 800; letter-spacing: .8px; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.cs-field > label small { font-weight: 600; letter-spacing: 0; opacity: .8; }
+.cs-regions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.cs-reg-card {
+  display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 12px 8px;
+  border-radius: 12px; border: 1px solid var(--line); background: rgba(255,255,255,.04);
+  color: var(--muted); font: 800 13px var(--body); cursor: pointer; transition: border-color .12s, background .12s, color .12s;
+}
+.cs-reg-card:hover { color: var(--text); background: rgba(255,255,255,.09); }
+.cs-reg-card.on { color: var(--text); border-color: #5ec8ff; background: rgba(94, 200, 255, .16); }
+.cs-reg-card .ping { font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.cs-check { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); font-weight: 600; cursor: pointer; padding: 4px 2px; }
+.cs-check input { width: 18px; height: 18px; accent-color: #5ec8ff; flex: none; }
+#srv-create .row { margin: 0; }
+#srv-create .btn.primary { margin: 6px 0 0; }
+
+/* Pause menu online server info */
+.pause-room { margin: -4px 0 10px; padding: 8px 10px; border-radius: 10px; background: rgba(255,255,255,.06); border: 1px solid var(--line); font-size: 12px; font-weight: 700; color: var(--muted); }
+.pause-room b { display: block; color: var(--text); font-size: 13.5px; margin-bottom: 2px; }
+
+@media (max-width: 640px) {
+  .servers-card { padding: 16px; }
+  .cs-regions { grid-template-columns: repeat(2, 1fr); }
+  .srv-table th:nth-child(3), .srv-table td:nth-child(3) { display: none; }
+}

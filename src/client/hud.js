@@ -5,6 +5,7 @@ import { buildGun } from './gunModels.js';
 import { DEFAULT_BINDS, BIND_LABELS, keyName } from './input.js';
 import { MAX_BOTS } from '../sim/admin.js';
 import { GG_LADDER, ggRank } from '../sim/gungame.js';
+import { DEFAULT_REGION, REGION_MAP, cleanRegion } from '../net/protocol.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -34,6 +35,7 @@ export const DEFAULT_SETTINGS = {
   mode: 'ffa', // 'ffa', 'teams' or 'gungame', for practice and online
   map: 'yard', // see src/maps/index.js
   weaponFilter: 'all', // free for all weapon filter, see WEAPON_FILTERS
+  region: DEFAULT_REGION, // preferred online region ('enam', 'wnam', 'weur', 'apac')
   version: 8,
 };
 
@@ -91,6 +93,7 @@ export function loadSettings() {
     s.bots = clamp(Math.round(+s.bots) || 0, 0, MAX_BOTS);
     if (!['ffa', 'teams', 'gungame'].includes(s.mode)) s.mode = 'ffa';
     if (typeof s.map !== 'string') s.map = DEFAULT_SETTINGS.map; // unknown ids fall back in getMap
+    s.region = cleanRegion(s.region);
     return s;
   } catch {
     return { ...DEFAULT_SETTINGS, binds: { ...DEFAULT_BINDS } };
@@ -252,10 +255,11 @@ export class Hud {
     this.net.className = v < 70 ? 'good' : v < 140 ? 'ok' : 'bad';
   }
 
-  // Mode and head count of the online room, above the ping.
-  room(mode, players = 0, filter = 'all') {
+  // Mode, region and head count of the online room, above the ping.
+  room(mode, players = 0, filter = 'all', region = null) {
     const tag = filter && filter !== 'all' ? ` · ${WEAPON_FILTERS[filter]?.label.toUpperCase() ?? ''}` : '';
-    const text = mode ? `${mode === 'teams' ? 'TEAMS' : mode === 'gungame' ? 'GUN GAME' : 'FFA'}${tag} · ${players} ONLINE` : '';
+    const reg = region && REGION_MAP[region] ? ` · ${REGION_MAP[region].short}` : '';
+    const text = mode ? `${mode === 'teams' ? 'TEAMS' : mode === 'gungame' ? 'GUN GAME' : 'FFA'}${tag}${reg} · ${players} ONLINE` : '';
     if (this.last.room === text) return;
     this.last.room = text;
     this.roomInfo.textContent = text;

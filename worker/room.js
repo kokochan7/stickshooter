@@ -13,13 +13,18 @@ import { TICK_DT, TICK_RATE, BOT_NAMES } from '../src/sim/constants.js';
 import { MAPS, getMap, DEFAULT_MAP } from '../src/maps/index.js';
 import {
   PROTOCOL_VERSION, SNAP_EVERY, MAX_HUMANS, BOT_FILL,
-  packOwn, packOther, packDrops, packNades, packSmokes, cleanName, cleanMap, roomMode,
+  packOwn, packOther, packDrops, packNades, packSmokes,
+  cleanName, cleanMap, cleanRegion, cleanServerName, roomMode, roomRegion,
 } from '../src/net/protocol.js';
 import { createClientState, enqueueCmds, nextStepsForClient, LagHistory } from '../src/net/server.js';
 
 // Wrong admin passwords a connection may try before it's ignored.
 const MAX_ADMIN_FAILS = 5;
 const LOOP_MS = 1000 / 64;
+const LOBBY_ROOM = '__lobby__';
+const MAX_CUSTOM_SERVERS = 50;
+const EMPTY_TTL_MS = 180_000; // keep freshly created empty custom servers listed for 3 min
+const STALE_TTL_MS = 900_000; // hard stale expiry (15 min)
 
 export class GameRoom extends DurableObject {
   constructor(ctx, env) {
@@ -29,24 +34,44 @@ export class GameRoom extends DurableObject {
     this.brains = new Map(); // bot id -> BotBrain
     this.history = new LagHistory(); // recent tick states for lag compensation
     this.loop = null;
-    // Bot count an admin asked for (null = the usual BOT_FILL), and their skill.
+    // Bot count an admin or custom room asked for (null = the usual BOT_FILL), and their skill.
     this.botTarget = null;
     this.difficulty = 'normal';
+    this.meta = null; // custom server metadata (persisted across hibernation)
+    this.metaLoaded = false;
+    this.hadHumans = false;
     this.game.lagComp = (shooter) => this.rewind(shooter);
+  }
+
+  async ensureMeta() {
+    if (this.metaLoaded) return this.meta;
+    this.metaLoaded = true;
+    const saved = await this.ctx.storage.get('meta').catch(() => null);
+    if (saved) {
+      this.meta = saved;
+      if (!this.humans()) {
+        if (saved.map && MAPS[saved.map] && saved.map !== this.game.map.id) this.game.setMap(MAPS[saved.map]);
+        if (saved.mode && saved.mode !== this.game.mode) this.game.setMode(saved.mode);
+        if (saved.weapons) this.game.setWeaponFilter(saved.weapons);
+        if (Number.isInteger(saved.bots) && saved.bots > 0) this.botTarget = saved.bots;
+      }
+    }
+    return this.meta;
   }
 
   async fetch(request) {
     if (request.headers.get('Upgrade') !== 'websocket') {
       return new Response('Expected a WebSocket', { status: 426 });
     }
+    await this.ensureMeta();
     // The room's name decides its mode (public = FFA, public-teams = Teams).
     // The socket remembers it in case the object hibernates before hello.
     const room = decodeURIComponent(new URL(request.url).pathname.split('/').pop() ?? '').toLowerCase();
-    const mode = roomMode(room);
+    const mode = this.meta?.mode ?? roomMode(room);
     if (!this.humans() && this.game.mode !== mode) this.game.setMode(mode);
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ mode });
+    server.serializeAttachment({ mode, room });
     if (this.humans() >= MAX_HUMANS) {
       server.send(JSON.stringify({ t: 'full' }));
       server.close(4001, 'Room is full');
@@ -60,9 +85,115 @@ export class GameRoom extends DurableObject {
     return createClientState();
   }
 
-  // RPC for GET /api/rooms.
+  // RPC: configure a newly created custom server before the creator joins.
+  async configure({ id, name, region, mode, map, weapons, bots = 0, unlisted = false }) {
+    const cleanM = cleanMap(map, MAPS) ?? DEFAULT_MAP;
+    const cleanMode = ['ffa', 'teams', 'gungame'].includes(mode) ? mode : 'ffa';
+    const cleanReg = cleanRegion(region);
+    const cleanBots = Math.max(0, Math.min(16, Math.round(+bots) || 0));
+    this.meta = {
+      id,
+      name: cleanServerName(name),
+      region: cleanReg,
+      mode: cleanMode,
+      map: cleanM,
+      weapons: weapons ?? 'all',
+      bots: cleanBots,
+      unlisted: !!unlisted,
+      custom: true,
+      createdAt: Date.now(),
+    };
+    this.metaLoaded = true;
+    this.hadHumans = false;
+    this.game.setMap(MAPS[cleanM]);
+    this.game.setMode(cleanMode);
+    this.game.setWeaponFilter(this.meta.weapons);
+    this.botTarget = cleanBots > 0 ? cleanBots : null;
+    await this.ctx.storage.put('meta', this.meta);
+    return this.roomInfo();
+  }
+
+  // RPC for GET /api/rooms and GET /api/servers.
   humanCount() { return this.humans(); }
-  roomInfo() { return { humans: this.humans(), map: this.game.map.id }; }
+  async roomInfo() {
+    await this.ensureMeta();
+    return {
+      id: this.meta?.id ?? null,
+      name: this.meta?.name ?? null,
+      region: this.meta?.region ?? null,
+      mode: this.game.mode,
+      map: this.game.map.id,
+      weapons: this.game.weaponFilter,
+      humans: this.humans(),
+      bots: this.brains.size,
+      maxHumans: MAX_HUMANS,
+      custom: !!this.meta?.custom,
+      unlisted: !!this.meta?.unlisted,
+    };
+  }
+
+  // Lightweight RPC used by GET /api/ping/:region to measure live RTT to a region.
+  ping() { return { ok: true, time: Date.now() }; }
+
+  // ---------- Server Browser registry RPCs (called on the __lobby__ DO) ----------
+
+  async registryList() {
+    const map = (await this.ctx.storage.get('registry')) ?? {};
+    const now = Date.now();
+    let dirty = false;
+    for (const [id, e] of Object.entries(map)) {
+      const age = now - (e.updatedAt ?? 0);
+      if ((e.humans <= 0 && age > EMPTY_TTL_MS) || age > STALE_TTL_MS) {
+        delete map[id];
+        dirty = true;
+      }
+    }
+    if (dirty) await this.ctx.storage.put('registry', map);
+    return Object.values(map);
+  }
+
+  async registryUpsert(entry) {
+    if (!entry?.id) return;
+    const map = (await this.ctx.storage.get('registry')) ?? {};
+    map[entry.id] = { ...entry, updatedAt: Date.now() };
+    const entries = Object.entries(map);
+    if (entries.length > MAX_CUSTOM_SERVERS) {
+      entries.sort((a, b) => (a[1].updatedAt ?? 0) - (b[1].updatedAt ?? 0));
+      for (const [id] of entries.slice(0, entries.length - MAX_CUSTOM_SERVERS)) delete map[id];
+    }
+    await this.ctx.storage.put('registry', map);
+  }
+
+  async registryRemove(id) {
+    const map = (await this.ctx.storage.get('registry')) ?? {};
+    if (id in map) {
+      delete map[id];
+      await this.ctx.storage.put('registry', map);
+    }
+  }
+
+  syncRegistry() {
+    if (!this.meta?.custom || this.meta.unlisted || !this.env?.ROOMS) return;
+    const lobby = this.env.ROOMS.get(this.env.ROOMS.idFromName(LOBBY_ROOM));
+    const humans = this.humans();
+    if (humans === 0 && this.hadHumans) {
+      this.ctx.waitUntil(lobby.registryRemove(this.meta.id).catch(() => {}));
+      return;
+    }
+    this.ctx.waitUntil(lobby.registryUpsert({
+      id: this.meta.id,
+      name: this.meta.name,
+      region: this.meta.region,
+      mode: this.game.mode,
+      map: this.game.map.id,
+      weapons: this.game.weaponFilter,
+      humans,
+      bots: this.brains.size,
+      maxHumans: MAX_HUMANS,
+      custom: true,
+      official: false,
+    }).catch(() => {}));
+  }
 
   humans() {
     let n = 0;
@@ -70,7 +201,7 @@ export class GameRoom extends DurableObject {
     return n;
   }
 
-  webSocketMessage(ws, data) {
+  async webSocketMessage(ws, data) {
     if (typeof data !== 'string' || data.length > 16384) return;
     // A socket can outlive our in-memory state if the object hibernated
     // between connecting and saying hello.
@@ -87,26 +218,37 @@ export class GameRoom extends DurableObject {
         this.clients.delete(ws);
         return;
       }
-      const mode = ws.deserializeAttachment()?.mode;
+      await this.ensureMeta();
+      const att = ws.deserializeAttachment() ?? {};
+      const room = this.meta?.id ?? att.room ?? 'public';
+      const mode = this.meta?.mode ?? att.mode;
       const first = !this.humans();
-      // The first person into an empty room picks the map.
-      const map = cleanMap(msg.map, MAPS);
-      if (first && map && map !== this.game.map.id) this.game.setMap(MAPS[map]);
-      if (mode && first && this.game.mode !== mode) this.game.setMode(mode);
-      // ...and the free for all weapon filter.
-      if (first) this.game.setWeaponFilter(msg.weapons);
+      // In official public rooms, the first person into an empty room picks the
+      // map and weapon filter; custom servers keep their configured settings.
+      if (!this.meta?.custom) {
+        const map = cleanMap(msg.map, MAPS);
+        if (first && map && map !== this.game.map.id) this.game.setMap(MAPS[map]);
+        if (mode && first && this.game.mode !== mode) this.game.setMode(mode);
+        if (first) this.game.setWeaponFilter(msg.weapons);
+      } else if (first && this.meta.bots > 0) {
+        this.botTarget = this.meta.bots;
+      }
       const p = this.game.addPlayer({ name: cleanName(msg.name) });
       c.player = p;
+      this.hadHumans = true;
       this.fillBots();
       // The first person into an empty room starts a fresh match; anyone
       // else joins the one in progress. Either way there's a short countdown.
       if (first) this.game.restartMatch();
       else this.game.join(p);
       ws.send(JSON.stringify({
-        t: 'welcome', v: PROTOCOL_VERSION, id: p.id, mode: this.game.mode, map: this.game.map.id, weapons: this.game.weaponFilter, time: this.game.time,
+        t: 'welcome', v: PROTOCOL_VERSION, id: p.id,
+        room, roomName: this.meta?.name ?? null, region: this.meta?.region ?? roomRegion(room),
+        mode: this.game.mode, map: this.game.map.id, weapons: this.game.weaponFilter, time: this.game.time,
         tickRate: TICK_RATE, snapEvery: SNAP_EVERY,
       }));
       this.start();
+      this.syncRegistry();
     } else if (msg.t === 'cmds' && c.player && Array.isArray(msg.cmds)) {
       enqueueCmds(c, msg);
     } else if (msg.t === 'admin' && c.player) {
@@ -139,6 +281,7 @@ export class GameRoom extends DurableObject {
       setBots: (n) => {
         this.botTarget = Math.max(0, Math.min(MAX_BOTS, n));
         this.fillBots();
+        this.syncRegistry();
         return this.brains.size;
       },
       setDifficulty: (d) => {
@@ -153,6 +296,7 @@ export class GameRoom extends DurableObject {
         g.restartMatch();
         const msg = JSON.stringify({ t: 'map', map: id });
         for (const [ws, c] of this.clients) if (c.player) try { ws.send(msg); } catch { /* closed */ }
+        this.syncRegistry();
       },
     };
   }
@@ -165,14 +309,15 @@ export class GameRoom extends DurableObject {
     this.clients.delete(ws);
     if (c?.player) this.game.removePlayer(c.player.id);
     this.fillBots();
+    this.syncRegistry();
     if (!this.humans()) this.stop();
   }
 
   // Keep the room at BOT_FILL players (bots leave as humans join), or at the
-  // bot count an admin set. An empty room forgets the admin's count.
+  // bot count an admin / custom room set. An empty public room forgets the admin's count.
   fillBots() {
     const humans = this.humans();
-    if (!humans) this.botTarget = null;
+    if (!humans && !this.meta?.custom) this.botTarget = null;
     const want = !humans ? 0 : this.botTarget ?? Math.max(0, BOT_FILL - humans);
     while (this.brains.size > want) {
       const id = [...this.brains.keys()].pop();

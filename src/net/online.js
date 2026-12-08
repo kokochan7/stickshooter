@@ -24,13 +24,58 @@ const PREDICTED = new Set(['shot', 'dry', 'deploy', 'reload', 'reloaded', 'shell
 const PREDICT_EXPIRE = 1500;
 
 // { rooms: { [room]: humans }, maps: { [room]: map id } } for the quick play
-// rooms, or null if the server can't say.
-export async function fetchRoomCounts() {
+// rooms in `region`, or null if the server can't say.
+export async function fetchRoomCounts(region = null) {
   try {
-    const res = await fetch('/api/rooms', { cache: 'no-store' });
+    const q = region ? `?region=${encodeURIComponent(region)}` : '';
+    const res = await fetch(`/api/rooms${q}`, { cache: 'no-store' });
     if (!res.ok) return null;
     const j = await res.json();
-    return { rooms: j.rooms ?? {}, maps: j.maps ?? {} };
+    return { rooms: j.rooms ?? {}, maps: j.maps ?? {}, region: j.region ?? null };
+  } catch {
+    return null;
+  }
+}
+
+// Live list of official + custom servers for the Server Browser.
+export async function fetchServers() {
+  try {
+    const res = await fetch('/api/servers', { cache: 'no-store' });
+    if (!res.ok) return null;
+    const j = await res.json();
+    return { servers: j.servers ?? [], regions: j.regions ?? [] };
+  } catch {
+    return null;
+  }
+}
+
+// Create a custom server in the chosen region. Returns { server } or { error }.
+export async function createServer(opts) {
+  try {
+    const res = await fetch('/api/servers', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(opts),
+    });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) return { error: j.error || 'Could not create server' };
+    return { server: j.server };
+  } catch {
+    return { error: 'Could not reach the server' };
+  }
+}
+
+// Measure live RTT (ms) to a region's Durable Object. Two back-to-back probes
+// so the first wakes/warms the connection and the second reflects steady RTT.
+export async function pingRegion(region) {
+  try {
+    const url = `/api/ping/${encodeURIComponent(region)}`;
+    const first = await fetch(url, { cache: 'no-store' });
+    if (!first.ok) return null;
+    const t0 = performance.now();
+    const second = await fetch(url, { cache: 'no-store' });
+    if (!second.ok) return null;
+    return Math.round(performance.now() - t0);
   } catch {
     return null;
   }
@@ -61,6 +106,9 @@ export class OnlineSession {
     this.onRemove = onRemove; // (playerId) => void, to drop its view
     this.myId = null;
     this.me = null;
+    this.room = null;
+    this.roomName = null;
+    this.region = null;
     this.seq = 0;
     this.pending = []; // cmds sent but not yet consumed by the server
     this.outbox = [];
@@ -120,6 +168,9 @@ export class OnlineSession {
     switch (msg.t) {
       case 'welcome':
         this.myId = msg.id;
+        this.room = msg.room ?? this.room;
+        this.roomName = msg.roomName ?? this.roomName;
+        this.region = msg.region ?? this.region;
         this.onMap?.(msg.map);
         this.game.setMode(msg.mode ?? 'ffa');
         this.game.setWeaponFilter(msg.weapons ?? 'all');

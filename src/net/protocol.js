@@ -38,6 +38,20 @@ export const DEFAULT_ROOM = 'public';
 export const TEAMS_ROOM = 'public-teams';
 export const GUNGAME_ROOM = 'public-gungame';
 
+// Cloudflare Durable Object locationHint regions offered in the Server Browser.
+export const REGIONS = [
+  { id: 'enam', label: 'US East', short: 'US-E' },
+  { id: 'wnam', label: 'US West', short: 'US-W' },
+  { id: 'weur', label: 'Europe', short: 'EU' },
+  { id: 'apac', label: 'Asia', short: 'ASIA' },
+];
+export const DEFAULT_REGION = 'enam';
+export const REGION_MAP = Object.fromEntries(REGIONS.map((r) => [r.id, r]));
+
+export function cleanRegion(id) {
+  return typeof id === 'string' && Object.hasOwn(REGION_MAP, id) ? id : DEFAULT_REGION;
+}
+
 // A room plays Teams when its name ends in "teams", Gun Game when it ends in
 // "gungame"; every other room is FFA.
 export function roomMode(room) {
@@ -46,17 +60,53 @@ export function roomMode(room) {
   return 'ffa';
 }
 
-// The quick play rooms PLAY ONLINE picks from, by mode.
+// A room's Cloudflare locationHint region comes from its prefix (e.g.
+// "wnam-public", "apac-a1b2c3d4-teams"); legacy unprefixed names live in US East.
+export function roomRegion(room) {
+  const m = typeof room === 'string' && room.match(/^(enam|wnam|weur|apac)-/);
+  return m ? m[1] : DEFAULT_REGION;
+}
+
+// The quick play rooms PLAY ONLINE picks from, by mode (US East default).
 export const PUBLIC_ROOMS = { ffa: DEFAULT_ROOM, teams: TEAMS_ROOM, gungame: GUNGAME_ROOM };
 
+// Public room id for a given mode and region. US East keeps the original ids.
+export function publicRoomId(mode, region = DEFAULT_REGION) {
+  const base = PUBLIC_ROOMS[mode] ?? DEFAULT_ROOM;
+  const reg = cleanRegion(region);
+  return reg === DEFAULT_REGION ? base : `${reg}-${base}`;
+}
+
+export function makeCustomRoomId(region, mode, token) {
+  const reg = cleanRegion(region);
+  const suf = mode === 'teams' ? '-teams' : mode === 'gungame' ? '-gungame' : '';
+  const cleanTok = String(token ?? '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12) || 'room';
+  return `${reg}-${cleanTok}${suf}`;
+}
+
+const MODE_NAMES = { ffa: 'Free for All', teams: 'Teams', gungame: 'Gun Game' };
+
+// Official always-available public rooms across every region and mode.
+export const OFFICIAL_ROOMS = REGIONS.flatMap((r) =>
+  (['ffa', 'teams', 'gungame']).map((mode) => ({
+    id: publicRoomId(mode, r.id),
+    name: `${r.label} · ${MODE_NAMES[mode]}`,
+    region: r.id,
+    mode,
+    official: true,
+  })),
+);
+
 // PLAY ONLINE should put everyone together, so when the room for your mode is
-// empty but the other mode has people, join them instead of sitting alone.
+// empty but another room in your region has people, join them instead of sitting alone.
 // counts = { [room]: humans }, as GET /api/rooms returns it.
-export function pickRoom(mode, counts = {}) {
-  const mine = PUBLIC_ROOMS[mode] ?? DEFAULT_ROOM;
+export function pickRoom(mode, counts = {}, region = DEFAULT_REGION) {
+  const reg = cleanRegion(region);
+  const candidates = ['ffa', 'teams', 'gungame'].map((m) => publicRoomId(m, reg));
+  const mine = publicRoomId(mode, reg);
   if (counts[mine] > 0) return mine;
   let best = mine;
-  for (const room of Object.values(PUBLIC_ROOMS)) if ((counts[room] ?? 0) > (counts[best] ?? 0)) best = room;
+  for (const room of candidates) if ((counts[room] ?? 0) > (counts[best] ?? 0)) best = room;
   return best;
 }
 
@@ -149,4 +199,9 @@ export function cleanMap(id, maps) {
 export function cleanName(name) {
   const s = String(name ?? '').replace(/[^\p{L}\p{N} _\-.]/gu, '').trim().slice(0, 16);
   return s || 'Player';
+}
+
+export function cleanServerName(name) {
+  const s = String(name ?? '').replace(/[^\p{L}\p{N} _\-.,!+#&()'/]/gu, '').trim().slice(0, 28);
+  return s || 'Custom Server';
 }

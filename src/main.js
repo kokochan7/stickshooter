@@ -28,8 +28,8 @@ import { MenuMusic } from './client/music.js';
 import { TouchControls, isTouchDevice } from './client/touch.js';
 import { Spectator, SPEC_LABELS, worldBounds } from './client/spectator.js';
 import { Hud, BuyMenu, SettingsPanel, loadSettings, saveSettings, renderGunIcons } from './client/hud.js';
-import { OnlineSession, roomUrl, fetchRoomCounts } from './net/online.js';
-import { PUBLIC_ROOMS, pickRoom, roomMode } from './net/protocol.js';
+import { OnlineSession, roomUrl, fetchRoomCounts, fetchServers, createServer, pingRegion } from './net/online.js';
+import { REGIONS, REGION_MAP, publicRoomId, pickRoom, roomMode, roomRegion, cleanRegion } from './net/protocol.js';
 
 const $ = (id) => document.getElementById(id);
 const DEG = Math.PI / 180;
@@ -271,8 +271,9 @@ for (const b of document.querySelectorAll('.mode-btn')) {
 let roomCounts = null;
 let roomMaps = {};
 function renderRoomCounts() {
+  const reg = cleanRegion(settings.region);
   for (const b of document.querySelectorAll('.mode-btn')) {
-    const room = PUBLIC_ROOMS[b.dataset.mode];
+    const room = publicRoomId(b.dataset.mode, reg);
     const n = roomCounts?.[room];
     let el = b.querySelector('.online-count');
     if (!el) b.append((el = Object.assign(document.createElement('span'), { className: 'online-count' })));
@@ -284,7 +285,7 @@ function renderRoomCounts() {
 }
 async function refreshRoomCounts() {
   if (net || $('menu').classList.contains('hidden') || document.hidden) return;
-  const info = await fetchRoomCounts();
+  const info = await fetchRoomCounts(cleanRegion(settings.region));
   roomCounts = info?.rooms ?? null;
   roomMaps = info?.maps ?? {};
   renderRoomCounts();
@@ -313,6 +314,7 @@ for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, startAudio, { 
 
 function showPlaying() {
   $('menu').classList.add('hidden');
+  $('servers').classList.add('hidden');
   $('pause').classList.add('hidden');
   $('settings').classList.add('hidden');
   hud.show(true);
@@ -358,6 +360,7 @@ function showMenu(status = '') {
   if (buyMenu.open) setBuyMenu(false);
   input.unlock();
   $('pause').classList.add('hidden');
+  $('servers').classList.add('hidden');
   $('menu').classList.remove('hidden');
   hud.show(false);
   hud.showScores(false);
@@ -367,20 +370,17 @@ function showMenu(status = '') {
   refreshRoomCounts();
 }
 
-// Online: drop the local bots and mirror a server room instead.
-// PLAY ONLINE joins your mode's room, unless it's empty and the other mode
-// has people, in which case it joins them so nobody ends up alone.
-async function goOnline() {
+// Connect to a specific online room id (used by PLAY ONLINE, Server Browser,
+// Create Server, and ?room= invite links).
+function connectRoom(room, { map = settings.map, weaponFilter = settings.weaponFilter } = {}) {
   startAudio();
+  $('servers').classList.add('hidden');
   $('play-online').disabled = true;
   $('net-status').textContent = 'Connecting…';
   $('net-status').classList.remove('hidden');
-  const info = await fetchRoomCounts();
-  if (info) { roomCounts = info.rooms; roomMaps = info.maps; }
-  renderRoomCounts();
-  const room = pickRoom(settings.mode, roomCounts ?? {});
-  if (roomMode(room) !== settings.mode) {
-    settings.mode = roomMode(room);
+  const rm = roomMode(room);
+  if (rm !== settings.mode) {
+    settings.mode = rm;
     saveSettings(settings);
     renderModePick();
     renderMapPick();
@@ -391,11 +391,15 @@ async function goOnline() {
   net = new OnlineSession(game, {
     url: roomUrl(room),
     name: settings.name,
-    map: settings.map,
-    weaponFilter: settings.weaponFilter,
+    map,
+    weaponFilter,
     onMap: (id) => loadMap(getMap(id).id),
     onWelcome: (p) => {
       me = p;
+      if (net) {
+        net.room ??= room;
+        net.region ??= roomRegion(room);
+      }
       input.setAngles(me.yaw, 0);
       showPlaying();
     },
@@ -403,6 +407,21 @@ async function goOnline() {
     onRemove: (id) => { view.removeView(id); stepState.delete(id); },
     onAdmin: (msg) => onAdminReply(msg),
   });
+}
+
+// Online quick play: joins your mode's room in your preferred region, unless
+// it's empty and another mode in that region has people.
+async function goOnline() {
+  startAudio();
+  $('play-online').disabled = true;
+  $('net-status').textContent = 'Connecting…';
+  $('net-status').classList.remove('hidden');
+  const reg = cleanRegion(settings.region);
+  const info = await fetchRoomCounts(reg);
+  if (info) { roomCounts = info.rooms; roomMaps = info.maps; }
+  renderRoomCounts();
+  const room = pickRoom(settings.mode, roomCounts ?? {}, reg);
+  connectRoom(room);
 }
 
 function leaveOnline(status = '') {
@@ -413,14 +432,304 @@ function leaveOnline(status = '') {
   timers.length = 0;
   hud.ping(null);
   hud.room(null);
+  // Clear ?room=... from the address bar so refreshing doesn't auto-rejoin.
+  if (location.search.includes('room=')) {
+    const u = new URL(location.href);
+    u.searchParams.delete('room');
+    history.replaceState(null, '', u.pathname + u.search + u.hash);
+  }
   loadMap(settings.map);
   setupBots();
   showMenu(status);
 }
 
+// ---------- Server Browser ----------
+
+const MODE_LABELS = { ffa: 'FFA', teams: 'Teams', gungame: 'Gun Game' };
+const ROOM_ID_RE = /^[a-z0-9-]{1,32}$/;
+let srvTab = 'browse';
+let srvFilterRegion = 'all';
+let srvFilterMode = 'all';
+let srvCreateRegion = cleanRegion(settings.region);
+let srvListData = [];
+let srvLoaded = false;
+const regionPings = {}; // regionId -> ms | null
+let srvPollTimer = null;
+
+function pingClass(ms) {
+  if (ms == null) return 'muted';
+  return ms < 70 ? 'good' : ms < 140 ? 'ok' : 'bad';
+}
+function pingText(ms) {
+  return ms == null ? '…' : `${ms} ms`;
+}
+
+function setSrvTab(tab) {
+  srvTab = tab;
+  const browse = tab === 'browse';
+  $('tab-browse').classList.toggle('on', browse);
+  $('tab-browse').setAttribute('aria-selected', String(browse));
+  $('tab-create').classList.toggle('on', !browse);
+  $('tab-create').setAttribute('aria-selected', String(!browse));
+  $('srv-browse').classList.toggle('hidden', !browse);
+  $('srv-create').classList.toggle('hidden', browse);
+  if (!browse) {
+    if (!$('cs-name').value.trim()) $('cs-name').value = `${settings.name}'s Server`.slice(0, 28);
+    renderCreateRegions();
+  }
+}
+
+function renderFilterRegions() {
+  const wrap = $('srv-regions');
+  const allBtn = `<button class="srv-reg-btn${srvFilterRegion === 'all' ? ' on' : ''}" data-region="all" role="radio" aria-checked="${srvFilterRegion === 'all'}" type="button">All Regions</button>`;
+  const regBtns = REGIONS.map((r) => {
+    const on = srvFilterRegion === r.id;
+    const ms = regionPings[r.id];
+    return `<button class="srv-reg-btn${on ? ' on' : ''}" data-region="${r.id}" role="radio" aria-checked="${on}" type="button">${r.label}<span class="ping ${pingClass(ms)}">${pingText(ms)}</span></button>`;
+  }).join('');
+  wrap.innerHTML = allBtn + regBtns;
+}
+
+function renderCreateRegions() {
+  const wrap = $('cs-regions');
+  wrap.innerHTML = REGIONS.map((r) => {
+    const on = srvCreateRegion === r.id;
+    const ms = regionPings[r.id];
+    return `<button class="cs-reg-card${on ? ' on' : ''}" data-region="${r.id}" role="radio" aria-checked="${on}" type="button"><span>${r.label}</span><span class="ping ${pingClass(ms)}">${pingText(ms)}</span></button>`;
+  }).join('');
+}
+
+function renderServerList() {
+  const tbody = $('srv-list');
+  const empty = $('srv-empty');
+  if (!srvLoaded) {
+    tbody.innerHTML = '';
+    empty.textContent = 'Loading servers…';
+    empty.classList.remove('hidden');
+    return;
+  }
+  const rows = srvListData.filter((s) => {
+    if (srvFilterRegion !== 'all' && s.region !== srvFilterRegion) return false;
+    if (srvFilterMode !== 'all' && s.mode !== srvFilterMode) return false;
+    return true;
+  });
+  // Populated servers first, then custom servers, then lowest ping.
+  rows.sort((a, b) => {
+    if ((b.humans > 0) !== (a.humans > 0)) return b.humans > 0 ? 1 : -1;
+    if (b.humans !== a.humans) return b.humans - a.humans;
+    if (!!b.custom !== !!a.custom) return b.custom ? 1 : -1;
+    const pa = regionPings[a.region] ?? 9999;
+    const pb = regionPings[b.region] ?? 9999;
+    if (pa !== pb) return pa - pb;
+    return a.id.localeCompare(b.id);
+  });
+  if (!rows.length) {
+    tbody.innerHTML = '';
+    empty.textContent = 'No servers match these filters. Try another region or create one!';
+    empty.classList.remove('hidden');
+    return;
+  }
+  empty.classList.add('hidden');
+  tbody.innerHTML = rows.map((s) => {
+    const reg = REGION_MAP[s.region]?.label ?? s.region;
+    const mapName = getMap(s.map)?.name ?? s.map;
+    const ms = regionPings[s.region];
+    const full = s.humans >= (s.maxHumans ?? 10);
+    const live = s.humans > 0;
+    const badge = s.official
+      ? '<span class="srv-badge official">Official</span>'
+      : '<span class="srv-badge custom">Custom</span>';
+    const wf = s.mode === 'ffa' && s.weapons && s.weapons !== 'all' && WEAPON_FILTERS[s.weapons]
+      ? `<span class="srv-badge filter">${escapeHtml(WEAPON_FILTERS[s.weapons].label)}</span>`
+      : '';
+    const botsTag = s.bots > 0 ? ` <small>+${s.bots}b</small>` : '';
+    return `<tr class="srv-row${live ? ' srv-live' : ''}" data-room="${escapeHtml(s.id)}">
+      <td><div class="srv-name"><span>${escapeHtml(s.name)}</span>${badge}${wf}</div></td>
+      <td>${MODE_LABELS[s.mode] ?? s.mode}</td>
+      <td>${escapeHtml(mapName)}</td>
+      <td>${escapeHtml(reg)}</td>
+      <td class="num srv-players ${full ? 'full' : live ? 'live' : ''}">${s.humans}/${s.maxHumans ?? 10}${botsTag}</td>
+      <td class="num ping ${pingClass(ms)}">${pingText(ms)}</td>
+      <td class="num"><button class="srv-join-btn" data-room="${escapeHtml(s.id)}" type="button" ${full ? 'disabled' : ''}>${full ? 'FULL' : 'JOIN'}</button></td>
+    </tr>`;
+  }).join('');
+}
+
+async function refreshServerBrowser() {
+  const res = await fetchServers();
+  srvLoaded = true;
+  if (res) {
+    srvListData = res.servers;
+    $('srv-status').classList.add('hidden');
+  } else {
+    $('srv-status').textContent = 'Could not reach the server list.';
+    $('srv-status').classList.remove('hidden');
+  }
+  renderServerList();
+}
+
+function probeRegionPings() {
+  for (const r of REGIONS) {
+    pingRegion(r.id).then((ms) => {
+      if (ms !== null) {
+        regionPings[r.id] = ms;
+        renderFilterRegions();
+        renderCreateRegions();
+        renderServerList();
+      }
+    });
+  }
+}
+
+function openServerBrowser(tab = 'browse') {
+  startAudio();
+  $('servers').classList.remove('hidden');
+  setSrvTab(tab);
+  renderFilterRegions();
+  renderCreateRegions();
+  renderServerList();
+  refreshServerBrowser();
+  probeRegionPings();
+  clearInterval(srvPollTimer);
+  srvPollTimer = setInterval(() => {
+    if (!$('servers').classList.contains('hidden') && srvTab === 'browse' && !document.hidden) refreshServerBrowser();
+  }, 5000);
+}
+
+function closeServerBrowser() {
+  $('servers').classList.add('hidden');
+  clearInterval(srvPollTimer);
+  srvPollTimer = null;
+}
+
+// Parse a raw room code or a pasted invite URL (?room=...).
+function parseRoomInput(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return null;
+  let id = s;
+  try {
+    if (/^https?:\/\//i.test(s) || s.includes('?')) {
+      const u = new URL(s, location.origin);
+      const q = u.searchParams.get('room');
+      if (q) id = q;
+    }
+  } catch { /* treat as raw code */ }
+  id = id.trim().toLowerCase();
+  return ROOM_ID_RE.test(id) ? id : null;
+}
+
+// Populate Create Server dropdowns.
+$('cs-map').innerHTML = MAP_LIST.map((m) => {
+  const kind = m.type === 'bomb' ? 'Bomb' : m.type === 'hostage' ? 'Hostage' : 'DM';
+  return `<option value="${m.id}">${m.name} (${kind})</option>`;
+}).join('');
+$('cs-map').value = settings.map;
+$('cs-weapons').innerHTML = Object.entries(WEAPON_FILTERS).map(([id, f]) => `<option value="${id}">${f.label}</option>`).join('');
+$('cs-weapons').value = settings.weaponFilter;
+$('cs-mode').value = settings.mode;
+function syncCreateWeaponsRow() {
+  $('cs-weapons-wrap').classList.toggle('hidden', $('cs-mode').value !== 'ffa');
+}
+syncCreateWeaponsRow();
+$('cs-mode').addEventListener('change', syncCreateWeaponsRow);
+
+$('open-servers').addEventListener('click', () => openServerBrowser('browse'));
+$('close-servers').addEventListener('click', closeServerBrowser);
+$('tab-browse').addEventListener('click', () => setSrvTab('browse'));
+$('tab-create').addEventListener('click', () => setSrvTab('create'));
+$('srv-refresh').addEventListener('click', () => { refreshServerBrowser(); probeRegionPings(); });
+$('srv-regions').addEventListener('click', (e) => {
+  const b = e.target.closest('.srv-reg-btn');
+  if (!b) return;
+  srvFilterRegion = b.dataset.region;
+  if (srvFilterRegion !== 'all') {
+    settings.region = cleanRegion(srvFilterRegion);
+    srvCreateRegion = settings.region;
+    saveSettings(settings);
+    refreshRoomCounts();
+  }
+  renderFilterRegions();
+  renderServerList();
+});
+$('srv-modes').addEventListener('click', (e) => {
+  const b = e.target.closest('.srv-pill');
+  if (!b) return;
+  srvFilterMode = b.dataset.mode;
+  for (const x of $('srv-modes').querySelectorAll('.srv-pill')) x.classList.toggle('on', x === b);
+  renderServerList();
+});
+$('srv-list').addEventListener('click', (e) => {
+  const target = e.target.closest('[data-room]');
+  if (!target) return;
+  const room = target.dataset.room;
+  const row = srvListData.find((s) => s.id === room);
+  if (row && row.humans >= (row.maxHumans ?? 10)) return;
+  closeServerBrowser();
+  connectRoom(room);
+});
+$('srv-code-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const id = parseRoomInput($('srv-code').value);
+  if (!id) {
+    $('srv-status').textContent = 'Enter a valid room code or invite link.';
+    $('srv-status').classList.remove('hidden');
+    return;
+  }
+  $('srv-code').value = '';
+  closeServerBrowser();
+  connectRoom(id);
+});
+$('cs-regions').addEventListener('click', (e) => {
+  const b = e.target.closest('.cs-reg-card');
+  if (!b) return;
+  srvCreateRegion = cleanRegion(b.dataset.region);
+  settings.region = srvCreateRegion;
+  saveSettings(settings);
+  refreshRoomCounts();
+  renderCreateRegions();
+});
+$('srv-create').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = $('cs-submit');
+  const st = $('cs-status');
+  btn.disabled = true;
+  st.textContent = 'Creating server…';
+  st.classList.remove('hidden');
+  const res = await createServer({
+    name: $('cs-name').value.trim() || `${settings.name}'s Server`,
+    region: srvCreateRegion,
+    mode: $('cs-mode').value,
+    map: $('cs-map').value,
+    weapons: $('cs-weapons').value,
+    bots: Math.max(0, Math.min(16, Math.round(+$('cs-bots').value) || 0)),
+    unlisted: $('cs-unlisted').checked,
+  });
+  btn.disabled = false;
+  if (res.error || !res.server?.id) {
+    st.textContent = res.error || 'Could not create server.';
+    return;
+  }
+  st.classList.add('hidden');
+  closeServerBrowser();
+  connectRoom(res.server.id, { map: res.server.map, weaponFilter: res.server.weapons });
+});
+
 $('play').addEventListener('click', startPlaying);
 $('play-online').addEventListener('click', goOnline);
 $('resume').addEventListener('click', startPlaying);
+$('copy-invite').addEventListener('click', async () => {
+  if (!net?.room) return;
+  const link = `${location.origin}${location.pathname}?room=${encodeURIComponent(net.room)}`;
+  const btn = $('copy-invite');
+  try {
+    await navigator.clipboard.writeText(link);
+    btn.textContent = 'INVITE LINK COPIED!';
+  } catch {
+    prompt('Copy invite link:', link);
+    btn.textContent = 'COPY INVITE LINK';
+  }
+  setTimeout(() => { btn.textContent = 'COPY INVITE LINK'; }, 1800);
+});
 $('quit').addEventListener('click', () => {
   if (net) return leaveOnline();
   if (me) { game.removePlayer(me.id); view.removeView(me.id); me = null; }
@@ -433,6 +742,20 @@ $('open-settings').addEventListener('click', openSettings);
 $('pause-settings').addEventListener('click', openSettings);
 $('close-settings').addEventListener('click', () => $('settings').classList.add('hidden'));
 canvas.addEventListener('click', () => { if (!TOUCH && mode === 'playing' && !input.locked && !buyMenu.open) input.lock(); });
+
+// Direct invite link: ?room=<id> joins that server right away.
+{
+  const joinParam = parseRoomInput(new URLSearchParams(location.search).get('room'));
+  if (joinParam) connectRoom(joinParam);
+}
+
+// Esc closes the Server Browser or Map Picker when on the main menu.
+addEventListener('keydown', (e) => {
+  if (e.code !== 'Escape' || mode !== 'menu') return;
+  if (!$('servers').classList.contains('hidden')) closeServerBrowser();
+  else if (!$('maps').classList.contains('hidden')) $('maps').classList.add('hidden');
+  else if (!$('settings').classList.contains('hidden') && !settingsPanel.capturing) $('settings').classList.add('hidden');
+});
 
 // Pausing: Esc, losing pointer lock (alt-tab, the browser's own Esc) or the
 // touch pause button. Esc again resumes.
@@ -450,6 +773,19 @@ function pauseGame() {
   // We release the mouse ourselves, which also lets us take it back on the
   // next Esc without a click (browsers allow that after exitPointerLock).
   input.unlock();
+  const pr = $('pause-room');
+  const copyBtn = $('copy-invite');
+  if (net?.room) {
+    const regLabel = REGION_MAP[net.region]?.label ?? net.region ?? '';
+    const title = net.roomName || net.room;
+    pr.innerHTML = `<b>${escapeHtml(title)}</b>${escapeHtml(regLabel)} · Code: ${escapeHtml(net.room)}`;
+    pr.classList.remove('hidden');
+    copyBtn.classList.remove('hidden');
+    copyBtn.textContent = 'COPY INVITE LINK';
+  } else {
+    pr.classList.add('hidden');
+    copyBtn.classList.add('hidden');
+  }
   $('pause').classList.remove('hidden');
 }
 
@@ -1720,7 +2056,7 @@ function netFrame(dt) {
   for (let i = timers.length - 1; i >= 0; i--) if (game.time >= timers[i].t) { timers[i].fn(); timers.splice(i, 1); }
   if (net?.ready) {
     hud.ping(net.rtt);
-    hud.room(game.mode, game.players.filter((p) => !p.isBot).length, game.weaponRule());
+    hud.room(game.mode, game.players.filter((p) => !p.isBot).length, game.weaponRule(), net.region);
   }
 }
 

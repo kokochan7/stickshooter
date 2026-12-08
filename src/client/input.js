@@ -78,7 +78,7 @@ export class Input {
         if (!e.repeat && (e.code === 'Backquote' || e.code === 'Escape')) this.emit('key', e.code);
         return;
       }
-      if (e.code === this.binds.scores || e.code === 'Tab' || (e.code === 'Space' && this.locked) || (e.code === 'Backspace' && this.menuKeys)) e.preventDefault();
+      if (!isTyping(e) && (e.code === this.binds.scores || e.code === 'Tab' || (e.code === 'Space' && this.locked) || (e.code === 'Backspace' && this.menuKeys))) e.preventDefault();
       // In a match, keep browser shortcuts from firing: Ctrl+S, Ctrl+D, F5,
       // Alt+Left and so on. Players who bind crouch to Ctrl hit Ctrl+W/A/S/D
       // all the time. Ctrl+W, Ctrl+T and Ctrl+N can't be stopped this way; the
