@@ -284,8 +284,10 @@ export class Hud {
     $('helmet').style.display = p.helmet ? '' : 'none';
     $('health').parentElement.classList.toggle('low', p.health <= 25);
     if (def && w) {
-      // Burst guns show their fire mode next to the name.
-      this.set('weapon-name', def.burst ? `${def.name} · ${w?.burst ? 'BURST' : def.auto ? 'AUTO' : 'SEMI'}` : def.name);
+      // Burst / silencer guns show their active mode next to the name.
+      const suffix = def.burst ? ` · ${w?.burst ? 'BURST' : def.auto ? 'AUTO' : 'SEMI'}`
+        : def.silencer && w?.silenced ? ' · SILENCED' : '';
+      this.set('weapon-name', def.name + suffix);
       this.set('clip', String(w.clip));
       this.set('reserve', String(w.reserve));
       $('clip').classList.toggle('low', !def.grenade && w.clip <= Math.ceil(def.clip * 0.2));
@@ -783,6 +785,7 @@ export class BuyMenu {
     ];
     if (w.zoomLevels) kv.push(['Scope', w.scope ? `${w.zoomLevels.length}-level sniper scope (Mouse 2)` : 'Red-dot sight, 1 zoom level (Mouse 2)']);
     if (w.silenced) kv.push(['Silenced', 'Quiet, no muzzle flash']);
+    if (w.silencer) kv.push(['Silencer', 'Mouse 2: muted shot, no flash, lighter recoil']);
     if (w.dual) kv.push(['Note', 'One pistol in each hand, firing in turn']);
     return `<div class="buy-pic"><img src="${this.icons[id]}" alt=""></div>${statsHtml(kv)}`;
   }

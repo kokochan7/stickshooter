@@ -26,8 +26,8 @@
 //   { t: 'map', map }  an admin changed the map (the match restarts on it)
 //   (an outdated client is closed with code 4002 and a "refresh" reason)
 
-export const GAME_VERSION = '2.4';
-export const PROTOCOL_VERSION = 24; // 24: high-latency/jitter netcode fixes (ackTime, replay RNG sync, catch-up cmd queue, 500 ms lag comp, adaptive interp) (23: Depot removed, wider rivers on Frost, Canal and Dunes) (22: hostages can be shot, hostageHit and hostageKilled) (21: map props resized into real cover) (20: free for all weapon filter) (19: Gun Game mode (ggLevel)) (18: Warehouse garage shut + east door, layered bot nav) (17: Warehouse map, hostage follow fix) (16: flashbang removed)
+export const GAME_VERSION = '2.5';
+export const PROTOCOL_VERSION = 25; // 25: M4A1 silencer (silencing, silenceEnd, other.silenced) (24: high-latency/jitter netcode fixes) (23: Depot removed, wider rivers on Frost, Canal and Dunes) (22: hostages can be shot) (21: map props resized into real cover) (20: free for all weapon filter) (19: Gun Game mode)
 export const SNAP_EVERY = 4; // ticks per snapshot: 128 Hz sim -> 32 Hz snapshots
 export const SEND_EVERY = 2; // client sends a cmd batch every 2 ticks (64 Hz)
 export const INTERP_DELAY = 0.1; // baseline: remote players are drawn 100 ms in the past
@@ -122,7 +122,7 @@ const OWN = [
   'shotSeed', 'recoilDir', 'delayFire', 'decreaseShotsAt', 'fireHeld', 'altHeld', 'reloadHeld',
   'shellNext', 'resumeZoom', 'resumeZoomAt',
   'nextStab', 'frozenUntil', 'spawnedAt', 'life', 'task', 'defuser', 'useHeld',
-  'nadePin', 'nadeRedrawAt', 'swimming', 'waterJump', 'wjDir', 'burstLeft', 'burstNext', 'ggLevel',
+  'nadePin', 'nadeRedrawAt', 'swimming', 'waterJump', 'wjDir', 'burstLeft', 'burstNext', 'silencing', 'silenceEnd', 'ggLevel',
 ];
 // What other clients need to draw, interpolate and list someone.
 const OTHER = [
@@ -155,9 +155,10 @@ export function packSmokes(smokes) {
 
 export function packOther(p) {
   const o = pick(p, OTHER);
-  // Others only need the active gun's id to draw it.
+  // Others only need the active gun's id (and whether its silencer is on) to draw it.
   const w = p.weapons[p.active];
   o.weapon = w ? w.id : null;
+  o.silenced = !!w?.silenced;
   return o;
 }
 

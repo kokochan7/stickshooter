@@ -44,7 +44,7 @@ const TAKEOVER_FIELDS = [
   'pos', 'prevPos', 'vel', 'yaw', 'pitch', 'onGround', 'ducked', 'duckAmount', 'prevDuck', 'stepOffset',
   'stamina', 'health', 'armor', 'helmet', 'defuser', 'active', 'lastActive', 'nextAttack', 'deployEnd',
   'reloading', 'reloadEnd', 'shellNext', 'shotsFired', 'pistolAcc', 'accuracy', 'zoom', 'spin', 'tagMul',
-  'swimming', 'waterJump', 'nadePin', 'nadeRedrawAt', 'burstLeft', 'burstNext',
+  'swimming', 'waterJump', 'nadePin', 'nadeRedrawAt', 'burstLeft', 'burstNext', 'silencing', 'silenceEnd',
 ];
 
 // A grenade comes one at a time (def.clip is how many you can carry).
@@ -201,7 +201,7 @@ export class Game {
       roundKills: 0, multi: 0, lastKillAt: -10, god: false,
       spawnedAt: 0,
       nadePin: 0, nadeLob: false, nadeRedrawAt: 0, swimming: false, waterJump: 0,
-      burstLeft: 0, burstNext: 0, ggLevel: 0,
+      burstLeft: 0, burstNext: 0, silencing: 0, silenceEnd: 0, ggLevel: 0,
     };
     this.players.push(p);
     return p;
@@ -441,7 +441,7 @@ export class Game {
     p.life++;
     p.spawnedAt = this.time;
     p.punch = [0, 0]; p.prevPunch = [0, 0];
-    p.zoom = 0; p.spin = 0; p.reloading = false; p.shotsFired = 0;
+    p.zoom = 0; p.spin = 0; p.reloading = false; p.silencing = 0; p.silenceEnd = 0; p.shotsFired = 0;
     p.tagMul = 1;
     p.nadePin = 0; p.nadeRedrawAt = 0; p.swimming = false; p.waterJump = 0;
     p.burstLeft = 0;
@@ -674,6 +674,7 @@ export class Game {
     bot.task = null;
     bot.alive = false;
     bot.reloading = false;
+    bot.silencing = 0; bot.silenceEnd = 0;
     bot.zoom = 0;
     bot.nadePin = 0;
     bot.weapons = emptyWeapons();
@@ -833,7 +834,7 @@ export class Game {
     this.drops.push(d);
     if (this.drops.length > 32) this.drops.shift();
     if (p.alive && p.active === slot) {
-      p.reloading = false; p.zoom = 0; p.resumeZoomAt = 0; p.spin = 0;
+      p.reloading = false; p.silencing = 0; p.silenceEnd = 0; p.zoom = 0; p.resumeZoomAt = 0; p.spin = 0;
       if (switchAway) this.switchTo(p, SLOTS.find((s) => p.weapons[s]) ?? 'melee', true);
     }
     this.emit({ type: 'drop', pid: p.id, weapon: w.id, alive: p.alive });
@@ -944,6 +945,7 @@ export class Game {
     p.deployEnd = this.time + def.deploy;
     p.nextAttack = Math.max(p.nextAttack, p.deployEnd);
     p.reloading = false;
+    p.silencing = 0; p.silenceEnd = 0;
     p.zoom = 0; p.resumeZoomAt = 0;
     p.shotsFired = 0;
     p.spin = 0;
@@ -1020,11 +1022,23 @@ export class Game {
       }
     }
 
+    // Silencer attach / detach progress (M4A1 Mouse 2).
+    if (p.silencing) {
+      if (!def.silencer) {
+        p.silencing = 0; p.silenceEnd = 0;
+      } else if (t >= p.silenceEnd) {
+        w.silenced = p.silencing > 0;
+        p.silencing = 0;
+        p.silenceEnd = 0;
+        this.emit({ type: 'silencer', pid: p.id, weapon: def.id, on: w.silenced });
+      }
+    }
+
     // Start a reload.
     const reloadPressed = cmd.reload && !p.reloadHeld;
     p.reloadHeld = !!cmd.reload;
     const wantsReload = reloadPressed || (w.clip === 0 && w.reserve > 0 && t >= p.nextAttack);
-    if (wantsReload && !p.reloading && w.clip < def.clip && w.reserve > 0 && t >= p.deployEnd && t >= p.nextAttack - 0.05) {
+    if (wantsReload && !p.reloading && !p.silencing && w.clip < def.clip && w.reserve > 0 && t >= p.deployEnd && t >= p.nextAttack - 0.05) {
       p.reloading = true;
       p.zoom = 0; p.resumeZoomAt = 0;
       p.spin = 0;
@@ -1033,12 +1047,18 @@ export class Game {
       this.emit({ type: 'reload', pid: p.id, weapon: def.id, duration: def.shellReload ? def.shellReload.start + def.shellReload.each * (def.clip - w.clip) : def.reload });
     }
 
-    // Scope, or the Glock and FAMAS burst switch.
+    // Scope, Glock/FAMAS burst switch, or M4A1 silencer attach/detach.
     const altPressed = cmd.alt && !p.altHeld;
     p.altHeld = !!cmd.alt;
     if (def.burst && altPressed && t >= p.deployEnd) {
       w.burst = !w.burst;
       this.emit({ type: 'burstMode', pid: p.id, weapon: def.id, on: w.burst });
+    }
+    if (def.silencer && altPressed && !p.reloading && !p.silencing && t >= p.deployEnd && t >= p.nextAttack - 0.05) {
+      const on = !w.silenced;
+      p.silencing = on ? 1 : -1;
+      p.silenceEnd = t + def.silencer.time;
+      this.emit({ type: 'silencerStart', pid: p.id, weapon: def.id, on, duration: def.silencer.time });
     }
     if (def.zoomLevels && altPressed && !p.reloading && t >= p.deployEnd) {
       p.zoom = (p.zoom + 1) % (def.zoomLevels.length + 1);
@@ -1069,7 +1089,7 @@ export class Game {
     const firePressed = cmd.fire && !p.fireHeld;
     p.fireHeld = !!cmd.fire;
     const trigger = def.auto ? cmd.fire : firePressed;
-    if (trigger && t >= p.nextAttack && t >= p.deployEnd && !(p.reloading && !def.shellReload)) {
+    if (trigger && t >= p.nextAttack && t >= p.deployEnd && !p.silencing && !(p.reloading && !def.shellReload)) {
       if (def.spinUp && p.spin < def.spinUp) return;
       if (w.clip <= 0) {
         if (firePressed || def.auto) {
@@ -1342,18 +1362,24 @@ export class Game {
     p.lastMelee = t;
   }
 
+  // Effective weapon stats (overlays silencer damage/rangeMod/spread/kick when attached).
+  shotDef(def, w) {
+    return def.silencer && w?.silenced ? { ...def, ...def.silencer, silenced: true } : def;
+  }
+
   // burstShot: a follow-up round of a burst (the trigger isn't pulled).
   fire(p, w, def, burstShot = false) {
     const t = this.time;
     p.reloading = false;
     w.clip--;
 
-    const state = this.moveState(p, def);
-    const spread = this.currentSpread(p, def, state);
+    const eff = this.shotDef(def, w);
+    const state = this.moveState(p, eff);
+    const spread = this.currentSpread(p, eff, state);
     if (def.burst && w.burst && !burstShot) p.burstLeft = Math.min(def.burst.shots - 1, w.clip);
 
     // Update the accuracy state for the next shot.
-    const acc = def.accuracy;
+    const acc = eff.accuracy;
     if (acc.type === 'rifle') {
       p.delayFire = true;
       p.accuracy = this.rifleAccuracy(p, acc);
@@ -1372,12 +1398,12 @@ export class Game {
     const up = cross(right, fwd);
     const origin = this.eyePos(p);
 
-    const pellets = def.pellets ?? 1;
+    const pellets = eff.pellets ?? 1;
     if (this.replaying) {
       // Match the 4 rand() draws per pellet in the trace loop below so kick()
       // receives the exact same RNG state as the server and live prediction.
       for (let i = 0; i < pellets * 4; i++) rand();
-      this.kick(p, def, state, rand);
+      this.kick(p, eff, state, rand);
       this.afterShot(p, def);
       return;
     }
@@ -1391,15 +1417,15 @@ export class Game {
     const restore = this.lagComp && !this.predicting ? this.lagComp(p) : null;
     for (let i = 0; i < pellets; i++) {
       let x, y;
-      if (def.pellets) {
-        x = (rand() - 0.5 + rand() - 0.5) * def.pelletSpread * 2;
-        y = (rand() - 0.5 + rand() - 0.5) * def.pelletSpread * 2;
+      if (eff.pellets) {
+        x = (rand() - 0.5 + rand() - 0.5) * eff.pelletSpread * 2;
+        y = (rand() - 0.5 + rand() - 0.5) * eff.pelletSpread * 2;
       } else {
         x = (rand() - 0.5 + rand() - 0.5) * spread;
         y = (rand() - 0.5 + rand() - 0.5) * spread;
       }
       const d = norm([fwd[0] + x * right[0] + y * up[0], fwd[1] + x * right[1] + y * up[1], fwd[2] + x * right[2] + y * up[2]]);
-      const res = traceBullet(this.world, targets, p, origin, d, def, (victim, dmg, group, point, wallbang) => {
+      const res = traceBullet(this.world, targets, p, origin, d, eff, (victim, dmg, group, point, wallbang) => {
         const hits = hitsByVictim.get(victim) ?? [];
         hits.push({ dmg, group, point, wallbang });
         hitsByVictim.set(victim, hits);
@@ -1409,20 +1435,25 @@ export class Game {
     }
     if (restore) restore();
 
-    this.emit({ type: 'shot', pid: p.id, weapon: def.id, origin, dir: fwd, ends, impacts, side: def.dual ? p.shotSeed & 1 : undefined, burst: w?.burst ? true : undefined });
+    this.emit({
+      type: 'shot', pid: p.id, weapon: def.id, origin, dir: fwd, ends, impacts,
+      side: def.dual ? p.shotSeed & 1 : undefined,
+      burst: w?.burst ? true : undefined,
+      silenced: eff.silenced ? true : undefined,
+    });
 
     // Only the server (or practice) decides hits.
     if (!this.predicting) {
       for (const [victim, hits] of hitsByVictim) {
         for (const h of hits) {
           if (!victim.alive) break;
-          if (victim.isHostage) Obj.hurtHostage(this, victim, p, h.dmg, h.group, h.point, def);
-          else this.damage(victim, p, h.dmg, h.group, h.point, def, h.wallbang, fwd);
+          if (victim.isHostage) Obj.hurtHostage(this, victim, p, h.dmg, h.group, h.point, eff);
+          else this.damage(victim, p, h.dmg, h.group, h.point, eff, h.wallbang, fwd);
         }
       }
     }
 
-    this.kick(p, def, state, rand);
+    this.kick(p, eff, state, rand);
     this.afterShot(p, def);
   }
 
@@ -1484,7 +1515,8 @@ export class Game {
     if (def.pellets) return def.pelletSpread;
     if (acc.type === 'rifle') {
       const w = p.weapons[p.active];
-      const s = (def.burst && w?.burst ? def.burst.spread : def.spread)[state];
+      const sp = def.burst && w?.burst ? def.burst.spread : def.silencer && w?.silenced ? def.silencer.spread : def.spread;
+      const s = sp[state];
       return s[0] + s[1] * this.rifleAccuracy(p, acc);
     }
     if (acc.type === 'pistol') {
@@ -1588,6 +1620,7 @@ export class Game {
     // Objective rounds: one life per round.
     victim.respawnAt = this.objective ? NEVER : this.time + RESPAWN_TIME;
     victim.reloading = false;
+    victim.silencing = 0; victim.silenceEnd = 0;
     victim.zoom = 0;
     victim.nadePin = 0;
     victim.nadeRedrawAt = 0;

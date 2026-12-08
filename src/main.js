@@ -37,10 +37,10 @@ $('app-version').textContent = `v${GAME_VERSION}`;
 
 const settings = loadSettings();
 const canvas = $('game');
-canvas.classList.add('hidden');
 settings.weaponFilter = cleanWeaponFilter(settings.weaponFilter);
 if (!MAPS[settings.map]) settings.map = MAP_LIST[0].id; // a removed map (Depot) falls back
-const game = new Game(getMap(settings.map), { mode: settings.mode, weaponFilter: settings.weaponFilter });
+const initialMenuMap = MAP_LIST[Math.floor(Math.random() * MAP_LIST.length)];
+const game = new Game(initialMenuMap, { mode: settings.mode, weaponFilter: settings.weaponFilter });
 const view = new GameView(canvas, game.map, game.world, settings);
 const audio = new Audio();
 audio.setVolume(settings.volume);
@@ -201,7 +201,8 @@ function loadMap(id) {
 
 // ---------- Screens ----------
 
-// Map cards & top-down tactical preview inside the Practice setup menu.
+// Map cards inside Practice + live 3D orbiting preview (shared by Main Menu,
+// Practice, and Play Online -> Create Server).
 const MAP_SWATCH = { yard: ['#d9d1c1', '#8d9aa8'], canal: ['#3f93c4', '#dcb88f'], dunes: ['#e2cc9a', '#c99d62'], harbor: ['#9aa4ad', '#3f93c4'], frost: ['#eef2f6', '#2f6b4a'], warehouse: ['#8c5642', '#354463'] };
 const mapPick = document.querySelector('#practice .map-pick');
 mapPick.innerHTML = MAP_LIST.map((m) => {
@@ -210,134 +211,66 @@ mapPick.innerHTML = MAP_LIST.map((m) => {
   return `<button class="map-btn" data-map="${m.id}" role="radio" type="button" style="--sw:${a};--sw2:${b}"><i></i>${m.name.toUpperCase()}<small>${kind}${m.size ? ' · ' + m.size.toUpperCase() : ''}</small></button>`;
 }).join('');
 
-function hexCss(n, fallback = '#778394') {
-  return typeof n === 'number' ? `#${n.toString(16).padStart(6, '0')}` : fallback;
+const MENU_MAP_ROTATE_MS = 12000;
+let menuRotateAt = performance.now() + MENU_MAP_ROTATE_MS;
+
+function menuPreviewCanvas() {
+  if (!$('practice').classList.contains('hidden')) return $('prac-preview');
+  if (!$('servers').classList.contains('hidden') && srvTab === 'create') return $('cs-preview');
+  return null;
 }
 
-function drawMapPreview(map) {
-  const cv = $('prac-preview');
-  if (!cv) return;
-  const ctx = cv.getContext('2d');
+function pickRandomMenuMap() {
+  const pool = MAP_LIST.filter((m) => m.id !== game.map.id);
+  const next = pool[Math.floor(Math.random() * pool.length)] ?? MAP_LIST[0];
+  loadMap(next.id);
+  menuAngle = Math.random() * Math.PI * 2;
+}
+
+function orbitMenuCamera(dt) {
+  menuAngle += dt * 0.08;
+  const b = game.map.bounds ?? { min: [-36, -36], max: [36, 36] };
+  const cx = (b.min[0] + b.max[0]) * 0.5;
+  const cz = (b.min[1] + b.max[1]) * 0.5;
+  const span = Math.max(b.max[0] - b.min[0], b.max[1] - b.min[1]);
+  const rad = Math.min(46, Math.max(24, span * 0.34));
+  const h = Math.min(22, Math.max(13, rad * 0.48));
+  const cam = view.camera;
+  cam.position.set(cx + Math.sin(menuAngle) * rad, h, cz + Math.cos(menuAngle) * rad);
+  cam.rotation.set(-0.42, menuAngle, 0);
+  view.setFov(settings.fov);
+  view.setUnderwater(false);
+  view.viewModel.rig.visible = false;
+  audio.setListener(cam.position.x, cam.position.y, cam.position.z, menuAngle);
+}
+
+// Blit the already-rendered 3D orbiting WebGL canvas into the active preview
+// box (Practice or Create Server) with aspect-preserving center crop.
+function blitOrbitPreview(dst) {
+  if (!dst || !canvas.width || !canvas.height) return;
+  const ctx = dst.getContext('2d');
   if (!ctx) return;
-  const W = cv.width, H = cv.height;
-  ctx.clearRect(0, 0, W, H);
-  ctx.fillStyle = '#0d121a';
-  ctx.fillRect(0, 0, W, H);
-  ctx.strokeStyle = 'rgba(255,255,255,0.04)';
-  ctx.lineWidth = 1;
-  for (let x = 20; x < W; x += 20) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
-  for (let y = 20; y < H; y += 20) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
-
-  const b = map.bounds ?? { min: [-40, -40], max: [40, 40] };
-  const minX = b.min[0], minZ = b.min[1], maxX = b.max[0], maxZ = b.max[1];
-  const mw = Math.max(1, maxX - minX), mh = Math.max(1, maxZ - minZ);
-  const rot = mh > mw * 1.15;
-  const uw = rot ? mh : mw;
-  const uh = rot ? mw : mh;
-  const pad = 16;
-  const scale = Math.min((W - pad * 2) / uw, (H - pad * 2) / uh);
-  const ox = (W - uw * scale) / 2;
-  const oy = (H - uh * scale) / 2;
-  const pt = (x, z) => (rot
-    ? [ox + (z - minZ) * scale, oy + (maxX - x) * scale]
-    : [ox + (x - minX) * scale, oy + (z - minZ) * scale]);
-  const rect = (x0, z0, x1, z1) => {
-    const [ax, ay] = pt(x0, z0), [bx, by] = pt(x1, z1);
-    return [Math.min(ax, bx), Math.min(ay, by), Math.abs(bx - ax), Math.abs(by - ay)];
-  };
-
-  const [gx, gy, gw, gh] = rect(minX, minZ, maxX, maxZ);
-  ctx.fillStyle = hexCss(map.groundColor, '#2b323e');
-  ctx.fillRect(gx, gy, gw, gh);
-
-  for (const w of map.water ?? []) {
-    const [wx, wy, ww, wh] = rect(w.min[0], w.min[1], w.max[0], w.max[1]);
-    ctx.fillStyle = '#2f7db2';
-    ctx.fillRect(wx, wy, ww, wh);
-    ctx.strokeStyle = 'rgba(140, 215, 255, 0.45)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(wx, wy, ww, wh);
+  const dw = dst.width, dh = dst.height;
+  const sw = canvas.width, sh = canvas.height;
+  const dAspect = dw / dh, sAspect = sw / sh;
+  let sx = 0, sy = 0, cw = sw, ch = sh;
+  if (sAspect > dAspect) {
+    cw = sh * dAspect;
+    sx = (sw - cw) * 0.5;
+  } else {
+    ch = sw / dAspect;
+    sy = (sh - ch) * 0.5;
   }
+  ctx.drawImage(canvas, sx, sy, cw, ch, 0, 0, dw, dh);
+}
 
-  const boxes = map.boxes
-    .filter((bx) => bx.kind !== 'ground' && bx.max[1] > 0.15)
-    .sort((a, c) => a.max[1] - c.max[1]);
-  for (const bx of boxes) {
-    const [rx, ry, rw, rh] = rect(bx.min[0], bx.min[2], bx.max[0], bx.max[2]);
-    if (rw < 0.6 && rh < 0.6) continue;
-    ctx.fillStyle = hexCss(bx.color, '#7f8a99');
-    ctx.fillRect(rx, ry, Math.max(1.2, rw), Math.max(1.2, rh));
-    ctx.strokeStyle = 'rgba(10, 14, 20, 0.35)';
-    ctx.lineWidth = 0.75;
-    ctx.strokeRect(rx, ry, Math.max(1.2, rw), Math.max(1.2, rh));
-  }
-
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
-  ctx.lineWidth = 1.5;
-  ctx.strokeRect(gx, gy, gw, gh);
-
-  if (map.sites) {
-    for (const [label, s] of Object.entries(map.sites)) {
-      const [sx, sy, sw, sh] = rect(s.min[0], s.min[1], s.max[0], s.max[1]);
-      ctx.fillStyle = 'rgba(255, 210, 63, 0.28)';
-      ctx.fillRect(sx, sy, sw, sh);
-      ctx.strokeStyle = '#ffd23f';
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(sx, sy, sw, sh);
-      ctx.font = '800 13px Inter, system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#0e131b';
-      ctx.fillText(label, sx + sw / 2 + 1, sy + sh / 2 + 1);
-      ctx.fillStyle = '#ffd23f';
-      ctx.fillText(label, sx + sw / 2, sy + sh / 2);
-    }
-  }
-
-  for (const r of map.rescue ?? []) {
-    const [rx, ry, rw, rh] = rect(r.min[0], r.min[1], r.max[0], r.max[1]);
-    ctx.fillStyle = 'rgba(90, 255, 120, 0.22)';
-    ctx.fillRect(rx, ry, rw, rh);
-    ctx.strokeStyle = '#5aff78';
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(rx, ry, rw, rh);
-    ctx.font = '800 10px Inter, system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#c8ffd2';
-    ctx.fillText('RESCUE', rx + rw / 2, ry + rh / 2);
-  }
-  for (const h of map.hostages ?? []) {
-    const [hx, hy] = pt(h[0], h[2]);
-    ctx.beginPath();
-    ctx.arc(hx, hy, 3.5, 0, Math.PI * 2);
-    ctx.fillStyle = '#ffd23f';
-    ctx.fill();
-    ctx.strokeStyle = '#0e131b';
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-  }
-
-  const drawSpawn = (list, col, tag) => {
-    if (!list?.length) return;
-    let sx = 0, sz = 0;
-    for (const s of list) { sx += s.pos[0]; sz += s.pos[2]; }
-    const [px, py] = pt(sx / list.length, sz / list.length);
-    ctx.beginPath();
-    ctx.arc(px, py, 9, 0, Math.PI * 2);
-    ctx.fillStyle = col;
-    ctx.fill();
-    ctx.strokeStyle = '#0e131b';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    ctx.font = '800 9px Inter, system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#fff';
-    ctx.fillText(tag, px, py + 0.5);
-  };
-  drawSpawn(map.teamSpawns?.red, '#ff5a5f', 'R');
-  drawSpawn(map.teamSpawns?.blue, '#4f95ff', 'B');
+function updatePreviewMeta(prefix, map) {
+  const kind = map.type === 'bomb' ? 'BOMB' : map.type === 'hostage' ? 'HOSTAGE' : 'DM';
+  $(`${prefix}-map-name`).textContent = map.name.toUpperCase();
+  const badge = $(`${prefix}-map-badge`);
+  badge.textContent = kind;
+  badge.className = `prac-badge ${map.type}`;
+  $(`${prefix}-map-size`).textContent = map.size ? map.size.toUpperCase() : '';
 }
 
 function renderMapPick() {
@@ -347,13 +280,7 @@ function renderMapPick() {
     b.setAttribute('aria-checked', String(on));
   }
   const m = getMap(settings.map);
-  const kind = m.type === 'bomb' ? 'BOMB' : m.type === 'hostage' ? 'HOSTAGE' : 'DM';
-  $('prac-map-name').textContent = m.name.toUpperCase();
-  const badge = $('prac-map-badge');
-  badge.textContent = kind;
-  badge.className = `prac-badge ${m.type}`;
-  $('prac-map-size').textContent = m.size ? m.size.toUpperCase() : '';
-  drawMapPreview(m);
+  updatePreviewMeta('prac', m);
   let note;
   const only = settings.weaponFilter !== 'all' ? ` · ${WEAPON_FILTERS[settings.weaponFilter].label}` : '';
   if (settings.mode === 'gungame') note = `<b>${m.name}</b> · Gun Game: every kill gives you the next gun, ${GG_LADDER.length} levels. Win with a knife kill on the last level`;
@@ -370,6 +297,7 @@ mapPick.addEventListener('click', (e) => {
   settings.map = b.dataset.map;
   saveSettings(settings);
   renderMapPick();
+  if (mode === 'menu' && !net) loadMap(settings.map);
 });
 
 // Practice mode switch (FFA / Teams / Gun Game).
@@ -401,11 +329,13 @@ function openPractice() {
   weaponsBox.value = settings.weaponFilter;
   renderModePick();
   renderMapPick();
+  loadMap(settings.map);
   $('practice').classList.remove('hidden');
 }
 
 function closePractice() {
   $('practice').classList.add('hidden');
+  menuRotateAt = performance.now() + MENU_MAP_ROTATE_MS;
 }
 
 // The in-game hint follows the key binds. (The full list is in Settings > Controls.)
@@ -427,26 +357,12 @@ function startAudio() {
 }
 for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, startAudio, { once: true });
 
-// Keep the main menu static and lightweight: only run the 3D render/sim loop
-// while inside a match (or connecting to an online room).
-let rafId = null;
-function startLoop() {
-  if (rafId !== null) return;
-  last = performance.now();
-  acc = 0;
-  rafId = requestAnimationFrame(frame);
-}
-function stopLoop() {
-  if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
-}
-
 function showPlaying() {
   $('menu').classList.add('hidden');
   $('practice').classList.add('hidden');
   $('servers').classList.add('hidden');
   $('pause').classList.add('hidden');
   $('settings').classList.add('hidden');
-  canvas.classList.remove('hidden');
   hud.show(true);
   if (TOUCH) touch.show(true);
   else input.lock();
@@ -455,7 +371,6 @@ function showPlaying() {
   mode = 'playing';
   audio.setSfx(true);
   music.set({ active: false });
-  startLoop();
 }
 
 function startPlaying() {
@@ -483,7 +398,6 @@ function clearPlayers() {
 
 function showMenu(status = '') {
   mode = 'menu';
-  stopLoop();
   setConsole(false);
   input.inMatch = false;
   touch?.show(false);
@@ -491,7 +405,6 @@ function showMenu(status = '') {
   music.set({ active: true });
   if (buyMenu.open) setBuyMenu(false);
   input.unlock();
-  canvas.classList.add('hidden');
   $('pause').classList.add('hidden');
   $('servers').classList.add('hidden');
   $('practice').classList.add('hidden');
@@ -501,6 +414,7 @@ function showMenu(status = '') {
   $('play-online').disabled = false;
   $('net-status').textContent = status;
   $('net-status').classList.toggle('hidden', !status);
+  menuRotateAt = performance.now() + MENU_MAP_ROTATE_MS;
 }
 
 // Connect to a specific online room id (used by PLAY ONLINE, Server Browser,
@@ -541,7 +455,6 @@ function connectRoom(room, { map = settings.map, weaponFilter = settings.weaponF
     onRemove: (id) => { view.removeView(id); stepState.delete(id); },
     onAdmin: (msg) => onAdminReply(msg),
   });
-  startLoop();
 }
 
 function leaveOnline(status = '') {
@@ -582,6 +495,14 @@ function pingText(ms) {
   return ms == null ? '…' : `${ms} ms`;
 }
 
+function syncCreateMapPreview() {
+  const m = getMap($('cs-map').value);
+  updatePreviewMeta('cs', m);
+  if (mode === 'menu' && !net && !$('servers').classList.contains('hidden') && srvTab === 'create') {
+    loadMap(m.id);
+  }
+}
+
 function setSrvTab(tab) {
   srvTab = tab;
   const browse = tab === 'browse';
@@ -594,6 +515,9 @@ function setSrvTab(tab) {
   if (!browse) {
     if (!$('cs-name').value.trim()) $('cs-name').value = `${settings.name}'s Server`.slice(0, 28);
     renderCreateRegions();
+    syncCreateMapPreview();
+  } else {
+    menuRotateAt = performance.now() + MENU_MAP_ROTATE_MS;
   }
 }
 
@@ -717,6 +641,7 @@ function closeServerBrowser() {
   $('servers').classList.add('hidden');
   clearInterval(srvPollTimer);
   srvPollTimer = null;
+  menuRotateAt = performance.now() + MENU_MAP_ROTATE_MS;
 }
 
 // Parse a raw room code or a pasted invite URL (?room=...).
@@ -741,6 +666,8 @@ $('cs-map').innerHTML = MAP_LIST.map((m) => {
   return `<option value="${m.id}">${m.name} (${kind})</option>`;
 }).join('');
 $('cs-map').value = settings.map;
+$('cs-map').addEventListener('change', syncCreateMapPreview);
+updatePreviewMeta('cs', getMap($('cs-map').value));
 $('cs-weapons').innerHTML = Object.entries(WEAPON_FILTERS).map(([id, f]) => `<option value="${id}">${f.label}</option>`).join('');
 $('cs-weapons').value = settings.weaponFilter;
 $('cs-mode').value = settings.mode;
@@ -1239,16 +1166,19 @@ function handleEvent(e) {
     case 'shot': {
       const def = WEAPONS[e.weapon];
       // Kept well under the announcer (voice lines play at 1). Snipers and
-      // the Deagle are louder, the silenced TMP much quieter and only heard
-      // close by.
+      // the Deagle are louder, silenced guns (TMP, M4A1-S) much quieter and
+      // only heard close by.
+      const sil = !!(e.silenced || def.silenced);
       const sniper = def.accuracy.type === 'sniper' || def.accuracy.type === 'autosniper';
-      const vol = def.silenced ? 0.3 : sniper ? 0.55 : def.pellets || def.id === 'deagle' ? 0.5 : 0.42;
-      const range = def.silenced ? 20 : undefined;
-      // The Glock has its own sound in burst mode.
-      const snd = e.burst && def.id === 'glock18' ? 'shot_glock18_burst' : 'shot_' + def.id;
+      const vol = sil ? 0.3 : sniper ? 0.55 : def.pellets || def.id === 'deagle' ? 0.5 : 0.42;
+      const range = sil ? 20 : undefined;
+      // The Glock has its own sound in burst mode; M4A1 has a muted sound when silenced.
+      const snd = e.burst && def.id === 'glock18' ? 'shot_glock18_burst'
+        : sil && def.id === 'm4a1' ? 'shot_m4a1_sil'
+        : 'shot_' + def.id;
       let muzzle;
       if (isFirstPerson(p)) {
-        view.viewModel.fire(def.pellets ? 1.6 : sniper || def.id === 'deagle' ? 1.4 : 1, { side: e.side ?? 0, flash: !def.silenced });
+        view.viewModel.fire(def.pellets ? 1.6 : sniper || def.id === 'deagle' ? 1.4 : sil ? 0.72 : 1, { side: e.side ?? 0, flash: !sil });
         audio.play(snd, { volume: vol });
         view.camera.updateMatrixWorld();
         muzzle = viewToWorld(view.viewModel.muzzleView(_v));
@@ -1264,10 +1194,10 @@ function handleEvent(e) {
         if (!v) break;
         v.man.kick = 1;
         muzzle = v.man.muzzleWorld(_v);
-        if (!def.silenced) view.effects.muzzleFlash(muzzle, _v2.set(e.dir[0], e.dir[1], e.dir[2]));
+        if (!sil) view.effects.muzzleFlash(muzzle, _v2.set(e.dir[0], e.dir[1], e.dir[2]));
         audio.play(snd, { pos: e.origin, volume: vol, range });
       }
-      const tracerChance = def.pellets ? 0.35 : isFirstPerson(p) ? 0.5 : 0.8;
+      const tracerChance = sil ? 0 : def.pellets ? 0.35 : isFirstPerson(p) ? 0.5 : 0.8;
       for (const end of e.ends) {
         if (Math.random() < tracerChance) view.effects.tracer(muzzle, _v3.set(end[0], end[1], end[2]));
       }
@@ -1394,6 +1324,27 @@ function handleEvent(e) {
         audio.play('zoom', { volume: 0.4 });
         const off = WEAPONS[e.weapon]?.auto ? 'SWITCHED TO FULL AUTO' : 'SWITCHED TO SEMI-AUTOMATIC';
         alertMsg = { html: `<span class="alert">${e.on ? 'SWITCHED TO BURST-FIRE MODE' : off}</span>`, until: performance.now() + 1500 };
+      }
+      break;
+    case 'silencerStart': {
+      const dur = e.duration ?? 1.85;
+      if (isFirstPerson(p)) {
+        view.viewModel.toggleSilencer(e.on, dur);
+        const beats = e.on
+          ? [[0.32, 'silencerTurn', 0.45], [0.5, 'silencerTurn', 0.5], [0.68, 'silencerTurn', 0.55], [0.81, 'silencerLock', 0.6]]
+          : [[0.22, 'silencerTurn', 0.48], [0.4, 'silencerTurn', 0.45], [0.58, 'silencerTurn', 0.42], [0.7, 'silencerUnlock', 0.55]];
+        for (const [f, name, volume] of beats) {
+          timers.push({ t: game.time + dur * f, fn: () => { if (p?.silencing && isFirstPerson(p)) audio.play(name, { volume }); } });
+        }
+      } else if (p) {
+        audio.play('silencerTurn', { pos: p.pos, volume: 0.35, range: 14 });
+      }
+      break;
+    }
+    case 'silencer':
+      if (isFirstPerson(p)) view.viewModel.setSilenced(e.on);
+      if (p === me) {
+        alertMsg = { html: `<span class="alert${e.on ? ' good' : ''}">${e.on ? 'SILENCER ATTACHED' : 'SILENCER DETACHED'}</span>`, until: performance.now() + 1400 };
       }
       break;
     case 'nadeExplode': {
@@ -1703,6 +1654,7 @@ function updateView(dt, alpha) {
     if (!visible) continue;
     const w = p.weapons[p.active];
     v.man.setWeapon(w ? w.id : null);
+    v.man.setSilenced(!!w?.silenced);
     const yaw = p === me ? input.yaw : p.yaw;
     const pitch = p === me ? input.pitch : p.pitch;
     v.man.update({
@@ -1828,7 +1780,7 @@ function updateView(dt, alpha) {
   const smokeK = mode === 'menu' ? 0 : smokeInside(cam.position);
   if (Math.abs(smokeK - smokeShown) > 0.01) { smokeShown = smokeK; smokeEl.style.opacity = smokeK.toFixed(2); }
   const aw = me?.weapons[me.active], adef = aw && WEAPONS[aw.id];
-  touch?.setAltLabel(adef?.burst ? (aw.burst ? 'BURST' : adef.auto ? 'AUTO' : 'SEMI') : adef?.melee ? 'STAB' : 'SCOPE');
+  touch?.setAltLabel(adef?.silencer ? 'SILENCER' : adef?.burst ? (aw.burst ? 'BURST' : adef.auto ? 'AUTO' : 'SEMI') : adef?.melee ? 'STAB' : 'SCOPE');
   touch?.setHasNade(!!me?.alive && NADE_SLOTS.some((s) => me.weapons[s]?.clip > 0));
   touch?.setHasBomb(!!me?.alive && !!me.weapons.c4);
 
@@ -1836,9 +1788,9 @@ function updateView(dt, alpha) {
   let [mdx, mdy] = input.takeFrameDelta();
   // Whoever's eyes we're in: you, or the player you spectate in first person.
   const fp = showVm ? (me?.alive ? me : specT && spec.mode === 'eye' ? specT : null) : null;
+  const fpW = fp ? fp.weapons[fp.active] : null;
   if (fp) {
-    const w = fp.weapons[fp.active];
-    view.viewModel.setWeapon(w ? w.id : null);
+    view.viewModel.setWeapon(fpW ? fpW.id : null);
     view.viewModel.setTeam(fp.team);
   }
   if (fp && fp !== me) {
@@ -1855,6 +1807,7 @@ function updateView(dt, alpha) {
   view.viewModel.update(dt, {
     mouseDX: mdx, mouseDY: mdy, speed: vmP ? Math.hypot(vmP.vel[0], vmP.vel[2]) : 0, onGround: (vmP?.onGround || vmP?.swimming) ?? true,
     reloading: vmP?.reloading ?? false, spin: vmP?.spin ?? 0, visible: !!fp,
+    silenced: !!fpW?.silenced, silencing: fp?.silencing ?? 0,
     plant: fp && fp.task?.kind === 'plant' ? ((fp === me ? gunTime() : game.time) - fp.task.start) / (fp.task.end - fp.task.start) : -1,
   });
   view.effects.update(dt);
@@ -2205,10 +2158,22 @@ function matchOverToMenu() {
 }
 
 function frame(now) {
-  rafId = null;
-  if (mode === 'menu' && !net) return;
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
+
+  if (mode === 'menu' && !net) {
+    // Live 3D orbiting map backdrop with no bots/players and no sim ticks.
+    const preview = menuPreviewCanvas();
+    if (!preview && now >= menuRotateAt) {
+      pickRandomMenuMap();
+      menuRotateAt = now + MENU_MAP_ROTATE_MS;
+    }
+    orbitMenuCamera(dt);
+    view.render();
+    if (preview) blitOrbitPreview(preview);
+    requestAnimationFrame(frame);
+    return;
+  }
 
   if (net) {
     netFrame(dt);
@@ -2231,13 +2196,18 @@ function frame(now) {
     }
   }
   matchOverToMenu();
-  if (mode === 'menu' && !net) return;
-  updateView(dt, Math.min(1, acc / TICK_DT));
-  view.render();
-  rafId = requestAnimationFrame(frame);
+  if (mode === 'menu' && !net) {
+    orbitMenuCamera(dt);
+    view.render();
+  } else {
+    updateView(dt, Math.min(1, acc / TICK_DT));
+    view.render();
+  }
+  requestAnimationFrame(frame);
 }
 
 $('loading').classList.add('hidden');
+requestAnimationFrame(frame);
 
 // Handy for debugging in the console.
 window.stickshooter = { game, view, settings, input, hud, music, audio, get me() { return me; }, get net() { return net; } };

@@ -235,6 +235,42 @@ function zoomClick() {
   return lofi(d);
 }
 
+// CS 1.6 silenced M4A1 shot: tight muted pneumatic "thwip-pffft" + soft bolt cycle.
+function m4a1SilencedShot() {
+  const n = Math.floor(SR * 0.16);
+  const out = new Float32Array(n);
+  // Muted high-pressure air puff through the baffles.
+  mixInto(out, env(biquad(noise(Math.floor(SR * 0.045)), 'bp', 2400, 1.3), 0.012, 0.0004), 1.4);
+  mixInto(out, env(biquad(noise(Math.floor(SR * 0.07)), 'bp', 1100, 1.5), 0.022, 0.0008), 1.15);
+  // Subtle muffled low thump (much weaker and tighter than unsilenced).
+  mixInto(out, sweep(Math.floor(SR * 0.06), 190, 92, 0.008, 0.022), 0.42);
+  // Crisp AR bolt cycle clack right behind the muffled report.
+  mixInto(out, metal(Math.floor(SR * 0.045), [[2200, 0.9], [3600, 0.55], [5100, 0.3]], 0.008, 0.65), 0.28, 0.011);
+  drive(out, 1.45);
+  room(out, [[0.018, 0.1, 1800], [0.041, 0.06, 1200]]);
+  return lofi(out, 2);
+}
+
+// One quarter-turn of screwing/unscrewing the suppressor onto the barrel threads.
+function silencerTurn(pitch = 1) {
+  const n = Math.floor(SR * 0.17);
+  const d = new Float32Array(n);
+  const scrape = biquad(noise(Math.floor(SR * 0.12)), 'bp', 2600 * pitch, 2.6);
+  for (let i = 0; i < scrape.length; i++) scrape[i] *= Math.sin((i / scrape.length) * Math.PI);
+  mixInto(d, scrape, 0.45, 0.01);
+  mixInto(d, metal(n, [[1850 * pitch, 0.7], [3100 * pitch, 0.45], [4600 * pitch, 0.25]], 0.014, 0.6), 0.55, 0.02);
+  return lofi(drive(d, 1.5));
+}
+
+// Final metallic lock click (or pull-off release) when the suppressor seats/detaches.
+function silencerClick(on = true) {
+  const n = Math.floor(SR * 0.14);
+  const modes = on ? [[1350, 0.9], [2500, 0.7], [4200, 0.4]] : [[1650, 0.8], [2950, 0.55], [4800, 0.3]];
+  const d = metal(n, modes, 0.016, 0.85);
+  mixInto(d, sweep(Math.floor(SR * 0.05), on ? 260 : 340, on ? 120 : 180, 0.008, 0.018), 0.55, 0.005);
+  return lofi(drive(d, 1.7));
+}
+
 // Bullet hitting a player: a wet slap (body) or a sharp metallic dink (helmet).
 function fleshHit(bright = 1) {
   const n = Math.floor(SR * 0.2);
@@ -539,6 +575,10 @@ export function buildAll() {
   b.beep = tone(880, 0.14);
   b.go = tone(1320, 0.3);
   b.win = blip(600, 1400, 0.45);
+  b.shot_m4a1_sil = [0, 1].map(() => m4a1SilencedShot());
+  b.silencerTurn = [0.95, 1.0, 1.06].map((p) => silencerTurn(p));
+  b.silencerLock = silencerClick(true);
+  b.silencerUnlock = silencerClick(false);
   return b;
 }
 

@@ -1262,7 +1262,8 @@ export class BotBrain {
       if (d > 90) continue;
       const inFov = (dx * f[0] + dz * f[2]) / (d || 1) > Math.cos(75 * DEG) || d < 5;
       const recentlyHurtBy = p.lastAttacker === o.id && t - p.lastHurtTime < 1.5;
-      const quiet = WEAPONS[o.weapons?.[o.active]?.id]?.silenced;
+      const aw = o.weapons?.[o.active];
+      const quiet = aw?.silenced || WEAPONS[aw?.id]?.silenced;
       const heard = t - o.lastFire < 0.3 && d < (quiet ? 8 : 30);
       if (!inFov && !recentlyHurtBy && !heard) continue;
       // Visible if head or chest is in line of sight.

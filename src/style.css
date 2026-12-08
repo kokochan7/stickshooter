@@ -21,15 +21,8 @@ canvas#game { position: fixed; inset: 0; width: 100vw; height: 100vh; display: b
 
 /* ---------- Screens ---------- */
 .screen { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; z-index: 10; padding: 16px; }
-#menu {
-  background:
-    radial-gradient(ellipse 80% 60% at 50% 20%, rgba(31, 111, 224, 0.22), transparent 65%),
-    radial-gradient(ellipse 65% 50% at 50% 95%, rgba(255, 210, 63, 0.08), transparent 60%),
-    linear-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px) 0 0 / 36px 36px,
-    linear-gradient(90deg, rgba(255, 255, 255, 0.025) 1px, transparent 1px) 0 0 / 36px 36px,
-    #11151d;
-}
-#practice, #pause, #settings { background: rgba(8, 10, 14, 0.65); backdrop-filter: blur(4px); }
+#menu { background: linear-gradient(180deg, rgba(10, 14, 22, 0.15), rgba(10, 14, 22, 0.55)); }
+#practice, #pause, #settings { background: rgba(8, 10, 14, 0.45); backdrop-filter: blur(3px); }
 #practice { z-index: 20; }
 #settings { z-index: 30; }
 #loading { background: #14171d; z-index: 50; }
@@ -378,6 +371,8 @@ body.touch .pause-hint { display: none; }
   border: 1px solid var(--line); background: #0e131b;
 }
 #prac-preview { display: block; width: 100%; height: 190px; }
+.cs-preview-box { margin: 2px 0; }
+#cs-preview { display: block; width: 100%; height: 150px; }
 .prac-preview-meta {
   position: absolute; left: 10px; bottom: 8px; display: flex; align-items: center; gap: 6px;
   padding: 4px 9px; border-radius: 8px; background: rgba(12, 16, 24, 0.78); border: 1px solid rgba(255, 255, 255, 0.12);

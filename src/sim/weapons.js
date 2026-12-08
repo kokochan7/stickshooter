@@ -243,6 +243,21 @@ W.m4a1 = {
     duck: [0.6, 0.3, 0.2, 0.0125, 3.25, 2, 7],
     stand: [0.65, 0.35, 0.25, 0.015, 3.5, 2.25, 7],
   },
+  // Mouse 2 attaches/detaches a suppressor (CS 1.6 WPNSTATE_M4A1_SILENCED):
+  // muted shot, no muzzle flash, slightly lower damage & stronger distance
+  // falloff, tighter standing/crouching spread, and lighter recoil.
+  silencer: {
+    time: 1.85,
+    damage: 31,
+    rangeMod: 0.95,
+    spread: { air: [0.035, 0.4], run: [0.035, 0.07], duck: [0, 0.02], stand: [0, 0.02] },
+    kick: {
+      air: [0.9, 0.4, 0.24, 0.04, 3.25, 2.5, 7],
+      run: [0.85, 0.4, 0.18, 0.04, 4.0, 2.5, 7],
+      duck: [0.45, 0.22, 0.14, 0.01, 2.4, 1.5, 8],
+      stand: [0.5, 0.26, 0.16, 0.012, 2.75, 1.75, 8],
+    },
+  },
 };
 
 // The two scoped rifles zoom once (CS 55 degree FOV, rifle sight overlay) and

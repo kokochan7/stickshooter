@@ -561,6 +561,14 @@ const SPECS = {
     ],
     mag: [prof([[-0.163, 0.0], [-0.104, 0.0], [-0.106, -0.06], [-0.115, -0.122], [-0.176, -0.122], [-0.167, -0.06]], 0.024, 'steel', { bevel: 0.003 }),
       ...grooves(3, -0.03, 0.025, 0.003, 0.05, 0, -0.03, -0.138, 'dark', 'y')],
+    // Detachable suppressor: matte black tube with knurled collar, sliding over the flash hider.
+    silencer: [
+      lathe([[0.0155, -0.785], [0.0175, -0.78], [0.0175, -0.608], [0.0195, -0.603], [0.0195, -0.585], [0.014, -0.58]], 0, 0.06, 'black', 14),
+      ...grooves(3, 0.005, 0.0398, 0.003, 0.0022, 0, 0.06, -0.601, 'dark'),
+      bore(0.0065, 0.06, -0.786),
+    ],
+    silencerPivot: [0, 0.06, -0.585],
+    silencedMuzzle: [0, 0.06, -0.79],
     magDir: [0, -0.99, -0.12],
     muzzle: [0, 0.06, -0.61], fore: [0, 0.025, -0.3], hold: 'rifle', eject: [0.03, 0.08, -0.03],
   }),
@@ -1167,15 +1175,16 @@ export function buildGun(id, lod = false) {
     const geo = merge(spec.parts, lod);
     const spinGeo = spec.spin ? merge(spec.spin, lod) : null;
     const magGeo = spec.mag ? merge(spec.mag, lod) : null;
+    const silGeo = spec.silencer ? merge(spec.silencer, lod) : null;
     let magCenter = null;
     if (magGeo) {
       magGeo.computeBoundingBox();
       magCenter = magGeo.boundingBox.getCenter(new THREE.Vector3());
     }
-    cached = { spec, geo, spinGeo, magGeo, magCenter };
+    cached = { spec, geo, spinGeo, magGeo, magCenter, silGeo };
     geoCache.set(key, cached);
   }
-  const { spec, geo, spinGeo, magGeo, magCenter } = cached;
+  const { spec, geo, spinGeo, magGeo, magCenter, silGeo } = cached;
   const group = new THREE.Group();
   const mesh = new THREE.Mesh(geo, gunMaterial());
   group.add(mesh);
@@ -1196,11 +1205,26 @@ export function buildGun(id, lod = false) {
     mag.add(m);
     group.add(mag);
   }
+  // Detachable silencer pivoted at the barrel collar so the attach/detach
+  // animation can slide and screw it onto the barrel.
+  let silencer = null;
+  const silencerHome = spec.silencerPivot ? new THREE.Vector3(...spec.silencerPivot) : null;
+  if (silGeo && silencerHome) {
+    silencer = new THREE.Group();
+    silencer.position.copy(silencerHome);
+    const s = new THREE.Mesh(silGeo, gunMaterial());
+    s.position.copy(silencerHome).negate();
+    silencer.add(s);
+    silencer.visible = false;
+    group.add(silencer);
+  }
   return {
-    group, spin, spec, mag,
+    group, spin, spec, mag, silencer,
     magHome: magCenter ? magCenter.clone() : null,
     magDir: spec.magDir ? new THREE.Vector3(...spec.magDir).normalize() : null,
+    silencerHome: silencerHome ? silencerHome.clone() : null,
     muzzle: new THREE.Vector3(...spec.muzzle),
+    silencedMuzzle: spec.silencedMuzzle ? new THREE.Vector3(...spec.silencedMuzzle) : null,
     fore: new THREE.Vector3(...spec.fore),
     grip: new THREE.Vector3(...(spec.gripPoint ?? [0, -0.01, 0.0])),
     eject: new THREE.Vector3(...(spec.eject ?? [0.03, 0.07, -0.05])),

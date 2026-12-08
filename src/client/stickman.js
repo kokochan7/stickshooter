@@ -224,15 +224,22 @@ export class Stickman {
     if (this.gunId === id) return;
     if (this.gun) this.aim.remove(this.gun.group);
     this.gunId = id;
+    this.silenced = false;
     // Third-person guns use the lighter build (no tiny details).
     this.gun = id ? buildGun(id, true) : null;
     if (this.gun) this.aim.add(this.gun.group);
   }
 
+  setSilenced(on) {
+    this.silenced = !!on;
+    if (this.gun?.silencer) this.gun.silencer.visible = this.silenced;
+  }
+
   muzzleWorld(out) {
     if (!this.gun) return out.setFromMatrixPosition(this.head.matrixWorld);
     this.gun.group.updateWorldMatrix(true, false);
-    return out.copy(this.gun.muzzle).applyMatrix4(this.gun.group.matrixWorld);
+    const pt = this.silenced && this.gun.silencedMuzzle ? this.gun.silencedMuzzle : this.gun.muzzle;
+    return out.copy(pt).applyMatrix4(this.gun.group.matrixWorld);
   }
 
   setVisible(v) { this.root.visible = v; }

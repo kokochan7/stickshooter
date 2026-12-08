@@ -19,7 +19,7 @@ import { emptyWeapons } from '../sim/game.js';
 const PING_EVERY = 2000;
 // Our own events the browser predicts. The server's copies are dropped when
 // they match one we already showed.
-const PREDICTED = new Set(['shot', 'dry', 'deploy', 'reload', 'reloaded', 'shell', 'zoom', 'burstMode']);
+const PREDICTED = new Set(['shot', 'dry', 'deploy', 'reload', 'reloaded', 'shell', 'zoom', 'burstMode', 'silencerStart', 'silencer']);
 // A prediction the server hasn't confirmed after this long never will be.
 const PREDICT_EXPIRE = 1500;
 
@@ -255,7 +255,7 @@ export class OnlineSession {
       p.kills = s.kills; p.deaths = s.deaths; p.headshots = s.headshots;
       p.onGround = s.onGround; p.ducked = s.ducked; p.reloading = s.reloading; p.zoom = s.zoom; p.spin = s.spin;
       p.active = s.active; p.swimming = s.swimming;
-      p.weapons = { ...emptyWeapons(), [s.active]: s.weapon ? { id: s.weapon, clip: 0, reserve: 0 } : null };
+      p.weapons = { ...emptyWeapons(), [s.active]: s.weapon ? { id: s.weapon, clip: 0, reserve: 0, silenced: !!s.silenced } : null };
     }
     if (msg.match) {
       const { teamKills, ...match } = msg.match;

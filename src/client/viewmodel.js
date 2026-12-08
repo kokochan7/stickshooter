@@ -96,6 +96,13 @@ export class ViewModel {
     this.nadeState = null;
     this.nadeT = 0;
     this.nadeLob = false;
+    // M4A1 detachable silencer: silT >= 0 while screwing it on or off.
+    this.silenced = false;
+    this.silT = -1;
+    this.silDur = 1.85;
+    this.silTarget = false;
+    this.silBlend = 0;
+    this._silSlap = -1;
     // How much the gun kicks and bobs (the screen-shake setting); 1 = full.
     this.motion = 1;
     this._v = Array.from({ length: 6 }, () => new THREE.Vector3());
@@ -124,7 +131,22 @@ export class ViewModel {
     this.gun = id ? buildGun(id) : null;
     if (this.gun) this.gunHolder.add(this.gun.group);
     this.nadeState = null;
+    this.silenced = false;
+    this.silT = -1;
+    this.silBlend = 0;
     this.deploy();
+  }
+
+  setSilenced(on) {
+    this.silenced = !!on;
+    if (this.gun?.silencer && this.silT < 0) this.gun.silencer.visible = this.silenced;
+  }
+
+  toggleSilencer(on, duration = 1.85) {
+    this.silTarget = !!on;
+    this.silDur = duration;
+    this.silT = 0;
+    this._silSlap = -1;
   }
 
   // Grenade: pull the pin (and hold it ready), then throw it.
@@ -142,6 +164,8 @@ export class ViewModel {
   deploy() {
     this.drop.x = 0.35; this.drop.v = 0;
     this.reloadT = -1;
+    this.silT = -1;
+    this.silBlend = 0;
   }
 
   // Knife swing. Slashes alternate right-to-left and left-to-right like CS.
@@ -182,9 +206,10 @@ export class ViewModel {
 
   // look: mouse delta this frame (pixels), move: horizontal speed m/s
   // plant: how far along planting the bomb is (0..1), or -1.
-  update(dt, { mouseDX, mouseDY, speed, onGround, reloading, spin, visible, plant = -1 }) {
+  update(dt, { mouseDX, mouseDY, speed, onGround, reloading, spin, visible, plant = -1, silenced = false, silencing = 0 }) {
     this.rig.visible = visible;
     if (!visible || !this.gun) return;
+    this.silenced = !!silenced;
 
     // Sway opposite to mouse motion.
     this.swayX.v += -mouseDX * 0.0009;
@@ -209,20 +234,26 @@ export class ViewModel {
     else this.reloadT = -1;
     this.reloadBlend += ((this.reloadT >= 0 ? 1 : 0) - this.reloadBlend) * Math.min(1, dt * 10);
     const rp = this.reloadPose();
+
+    // Silencer attach/detach pose (M4A1 Mouse 2).
+    if (silencing && this.silT >= 0) this.silT += dt;
+    else this.silT = -1;
+    this.silBlend += ((this.silT >= 0 ? 1 : 0) - this.silBlend) * Math.min(1, dt * 10);
+    const sp = this.silencePose();
     const slap = this.slap.update(dt);
 
     const hold = HOLD[this.gun.spec.hold] ?? HOLD.rifle;
     const holdKind = this.gun.spec.hold;
     const mp = holdKind === 'grenade' ? this.nadePose(dt) : holdKind === 'c4' ? this.plantPose(plant) : this.meleePose(dt);
     this.rig.position.set(
-      hold.x + sx + bobX + ks * 0.01 + rp.x + mp.x,
-      hold.y + sy + bobY - drop * 0.4 + rp.y + slap * 0.01 + mp.y,
-      hold.z + kb * 0.04 + rp.z + mp.z,
+      hold.x + sx + bobX + ks * 0.01 + rp.x + sp.x + mp.x,
+      hold.y + sy + bobY - drop * 0.4 + rp.y + sp.y + slap * 0.01 + mp.y,
+      hold.z + kb * 0.04 + rp.z + sp.z + mp.z,
     );
     this.rig.rotation.set(
-      kr * 0.02 + drop * 0.6 + rp.pitch + slap * 0.04 + mp.pitch,
-      sx * 2 + ks * 0.01 + rp.yaw + mp.yaw,
-      -sx * 1.5 + rp.roll + mp.roll,
+      kr * 0.02 + drop * 0.6 + rp.pitch + sp.pitch + slap * 0.04 + mp.pitch,
+      sx * 2 + ks * 0.01 + rp.yaw + sp.yaw + mp.yaw,
+      -sx * 1.5 + rp.roll + sp.roll + mp.roll,
     );
     // The knife is held upright in the fist; the swing above turns the hand
     // around the wrist in screen axes.
@@ -245,6 +276,7 @@ export class ViewModel {
     const fore = this._v[1].copy(this.gun.fore);
     fore.z += pump;
     if (rp.hand) fore.lerp(rp.hand, rp.handW);
+    if (sp.handW) fore.lerp(sp.hand, sp.handW);
     if (mp.handW) fore.lerp(mp.hand, mp.handW);
     if (mp.handRW) grip.lerp(mp.handR, mp.handRW);
     // Shoulders (and, for the knife, the left hand) are fixed in view space;
@@ -276,10 +308,90 @@ export class ViewModel {
   }
 
   // The muzzle that fired last (the left pistol of the Dual Berettas, or
-  // the gun's only one).
+  // the gun's only one — shifted to the suppressor tip when silenced).
   muzzlePoint() {
     const d = this.gun.spec.dual;
-    return d && this.fireSide ? (this._dualMuzzle ??= new THREE.Vector3()).set(...d) : this.gun.muzzle;
+    if (d && this.fireSide) return (this._dualMuzzle ??= new THREE.Vector3()).set(...d);
+    if (this.silenced && this.gun.silencedMuzzle) return this.gun.silencedMuzzle;
+    return this.gun.muzzle;
+  }
+
+  // M4A1 suppressor attach/detach animation: tilt the rifle up and in so the
+  // muzzle is front-and-center while the left hand brings the suppressor up
+  // and twists it onto (or unscrews it off) the barrel threads.
+  silencePose() {
+    const g = this.gun;
+    const sp = this._sp ??= { x: 0, y: 0, z: 0, pitch: 0, yaw: 0, roll: 0, hand: new THREE.Vector3(), handW: 0 };
+    sp.x = sp.y = sp.z = sp.pitch = sp.yaw = sp.roll = 0;
+    sp.handW = 0;
+    const sil = g.silencer;
+    if (sil) {
+      sil.position.copy(g.silencerHome);
+      sil.rotation.set(0, 0, 0);
+      sil.visible = this.silenced;
+    }
+    const b = this.silBlend;
+    if (!sil || (b < 0.001 && this.silT < 0)) return sp;
+    const t = this.silT >= 0 ? Math.min(1, this.silT / this.silDur) : 1;
+    const tilt = smooth(t / 0.14) * (1 - smooth((t - 0.85) / 0.15));
+    sp.x = -0.05 * tilt;
+    sp.y = 0.025 * tilt;
+    sp.z = 0.1 * tilt;
+    sp.pitch = 0.28 * tilt;
+    sp.yaw = 0.26 * tilt;
+    sp.roll = -0.3 * tilt;
+
+    const home = g.silencerHome;
+    const away = this._v[5].set(home.x - 0.14, home.y - 0.24, home.z + 0.12);
+    const align = this._v[4].set(home.x, home.y, home.z - 0.09);
+
+    if (this.silTarget) {
+      // Attaching: bring suppressor up from below -> align -> 3 quarter-turns onto barrel -> lock.
+      sil.visible = t > 0.05;
+      if (t < 0.3) {
+        const e = smooth((t - 0.05) / 0.25);
+        sil.position.copy(away).lerp(align, e);
+        sil.rotation.x = (1 - e) * 0.45;
+      } else if (t < 0.8) {
+        const u = (t - 0.3) / 0.5;
+        const turns = 3;
+        const step = Math.floor(u * turns);
+        const frac = smooth((u * turns) % 1);
+        const prog = (step + frac) / turns;
+        sil.position.copy(align).lerp(home, prog);
+        sil.rotation.z = prog * Math.PI * 3.5;
+        sp.roll += Math.sin(frac * Math.PI) * 0.045;
+      } else {
+        sil.position.copy(home);
+        if (this._silSlap !== 1) { this._silSlap = 1; this.slap.v += 2.2; }
+      }
+      // Left hand grips the middle of the suppressor body.
+      sp.hand.copy(sil.position).add(this._v[3].set(-0.015, -0.01, -0.09));
+      sp.handW = smooth(t / 0.12) * (1 - smooth((t - 0.82) / 0.15)) * b;
+    } else {
+      // Detaching: reach for suppressor -> 3 reverse twists off barrel -> pull down and away.
+      sil.visible = t < 0.85;
+      if (t < 0.2) {
+        sil.position.copy(home);
+      } else if (t < 0.68) {
+        const u = (t - 0.2) / 0.48;
+        const turns = 3;
+        const step = Math.floor(u * turns);
+        const frac = smooth((u * turns) % 1);
+        const prog = (step + frac) / turns;
+        sil.position.copy(home).lerp(align, prog);
+        sil.rotation.z = -prog * Math.PI * 3.5;
+        sp.roll -= Math.sin(frac * Math.PI) * 0.045;
+      } else {
+        if (this._silSlap !== 2) { this._silSlap = 2; this.slap.v -= 1.8; }
+        const e = smooth((t - 0.68) / 0.18);
+        sil.position.copy(align).lerp(away, e);
+        sil.rotation.x = e * 0.45;
+      }
+      sp.hand.copy(sil.position).add(this._v[3].set(-0.015, -0.01, -0.09));
+      sp.handW = smooth(t / 0.18) * (1 - smooth((t - 0.84) / 0.14)) * b;
+    }
+    return sp;
   }
 
   // Reload animation by weapon type, as offsets for the rig plus where the
