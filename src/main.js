@@ -407,27 +407,6 @@ function connectRoom(room, { map = settings.map, weaponFilter = settings.weaponF
   });
 }
 
-// Online quick play: joins an open active server if one exists (preferring your
-// selected mode), otherwise opens Create Server so you can spin one up.
-async function goOnline() {
-  startAudio();
-  $('play-online').disabled = true;
-  $('net-status').textContent = 'Checking servers…';
-  $('net-status').classList.remove('hidden');
-  const res = await fetchServers();
-  $('play-online').disabled = false;
-  $('net-status').classList.add('hidden');
-  const open = (res?.servers ?? []).filter((s) => s.humans > 0 && s.humans < (s.maxHumans ?? 10));
-  if (!open.length) {
-    openServerBrowser('create');
-    return;
-  }
-  const sameMode = open.filter((s) => s.mode === settings.mode);
-  const pool = sameMode.length ? sameMode : open;
-  pool.sort((a, b) => b.humans - a.humans);
-  connectRoom(pool[0].id);
-}
-
 function leaveOnline(status = '') {
   net?.close();
   net = null;
@@ -636,7 +615,6 @@ function syncCreateWeaponsRow() {
 syncCreateWeaponsRow();
 $('cs-mode').addEventListener('change', syncCreateWeaponsRow);
 
-$('open-servers').addEventListener('click', () => openServerBrowser('browse'));
 $('close-servers').addEventListener('click', closeServerBrowser);
 $('tab-browse').addEventListener('click', () => setSrvTab('browse'));
 $('tab-create').addEventListener('click', () => setSrvTab('create'));
@@ -718,7 +696,7 @@ $('srv-create').addEventListener('submit', async (e) => {
 });
 
 $('play').addEventListener('click', startPlaying);
-$('play-online').addEventListener('click', goOnline);
+$('play-online').addEventListener('click', () => openServerBrowser('browse'));
 $('resume').addEventListener('click', startPlaying);
 $('copy-invite').addEventListener('click', async () => {
   if (!net?.room) return;
