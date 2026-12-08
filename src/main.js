@@ -37,6 +37,7 @@ $('app-version').textContent = `v${GAME_VERSION}`;
 
 const settings = loadSettings();
 const canvas = $('game');
+canvas.classList.add('hidden');
 settings.weaponFilter = cleanWeaponFilter(settings.weaponFilter);
 if (!MAPS[settings.map]) settings.map = MAP_LIST[0].id; // a removed map (Depot) falls back
 const game = new Game(getMap(settings.map), { mode: settings.mode, weaponFilter: settings.weaponFilter });
@@ -147,15 +148,14 @@ weaponsBox.addEventListener('change', () => {
 
 // Practice bots. In FFA everyone (bots included) fights everyone. In Teams the
 // bots are dealt Blue first so the player, who joins Red, evens the sides.
-function setupBots() {
+function setupBots(restart = true) {
   for (const id of brains.keys()) { game.removePlayer(id); view.removeView(id); }
   brains.clear();
   view.clearCorpses();
   game.setMode(settings.mode);
   game.setWeaponFilter(settings.weaponFilter);
   for (let i = 0; i < settings.bots; i++) addBot(game.mode === 'teams' ? (i % 2 ? 'red' : 'blue') : 'ffa');
-  // Start them playing behind the menu (objective rounds need a round going).
-  game.restartMatch();
+  if (restart) game.restartMatch();
 }
 
 // A bot with a name nobody has yet ("Inkblot", then "Inkblot 2" past 12).
@@ -177,17 +177,16 @@ function removeBot() {
   view.removeView(id);
   stepState.delete(id);
 }
-setupBots();
 
 function onSettingChange(k) {
   if (k === 'volume') audio.setVolume(settings.volume);
   if (k === 'music') music.set({ level: settings.music });
   if (k === 'binds') renderControls();
   if (k === 'name' && me) me.name = settings.name;
-  if (k === 'bots' && !net) setupBots();
-  if (k === 'mode' && !net) setupBots();
-  if (k === 'weaponFilter' && !net) setupBots();
-  if (k === 'difficulty' && !net) for (const b of brains.values()) b.setDifficulty(settings.difficulty);
+  if (mode !== 'menu' && !net) {
+    if (k === 'bots' || k === 'mode' || k === 'weaponFilter') setupBots();
+    if (k === 'difficulty') for (const b of brains.values()) b.setDifficulty(settings.difficulty);
+  }
 }
 
 // Switch the level (practice map pick, or joining an online room that plays
@@ -202,14 +201,145 @@ function loadMap(id) {
 
 // ---------- Screens ----------
 
-// Map cards on the menu. Each shows a little two-tone swatch of the map.
+// Map cards & top-down tactical preview inside the Practice setup menu.
 const MAP_SWATCH = { yard: ['#d9d1c1', '#8d9aa8'], canal: ['#3f93c4', '#dcb88f'], dunes: ['#e2cc9a', '#c99d62'], harbor: ['#9aa4ad', '#3f93c4'], frost: ['#eef2f6', '#2f6b4a'], warehouse: ['#8c5642', '#354463'] };
-const mapPick = document.querySelector('.map-pick');
+const mapPick = document.querySelector('#practice .map-pick');
 mapPick.innerHTML = MAP_LIST.map((m) => {
   const [a, b] = MAP_SWATCH[m.id] ?? ['#888', '#555'];
   const kind = m.type === 'bomb' ? 'BOMB' : m.type === 'hostage' ? 'HOSTAGE' : 'DM';
-  return `<button class="map-btn" data-map="${m.id}" role="radio" style="--sw:${a};--sw2:${b}"><i></i>${m.name.toUpperCase()}<small>${kind}${m.size ? ' · ' + m.size.toUpperCase() : ''}</small></button>`;
+  return `<button class="map-btn" data-map="${m.id}" role="radio" type="button" style="--sw:${a};--sw2:${b}"><i></i>${m.name.toUpperCase()}<small>${kind}${m.size ? ' · ' + m.size.toUpperCase() : ''}</small></button>`;
 }).join('');
+
+function hexCss(n, fallback = '#778394') {
+  return typeof n === 'number' ? `#${n.toString(16).padStart(6, '0')}` : fallback;
+}
+
+function drawMapPreview(map) {
+  const cv = $('prac-preview');
+  if (!cv) return;
+  const ctx = cv.getContext('2d');
+  if (!ctx) return;
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = '#0d121a';
+  ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+  ctx.lineWidth = 1;
+  for (let x = 20; x < W; x += 20) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+  for (let y = 20; y < H; y += 20) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+
+  const b = map.bounds ?? { min: [-40, -40], max: [40, 40] };
+  const minX = b.min[0], minZ = b.min[1], maxX = b.max[0], maxZ = b.max[1];
+  const mw = Math.max(1, maxX - minX), mh = Math.max(1, maxZ - minZ);
+  const rot = mh > mw * 1.15;
+  const uw = rot ? mh : mw;
+  const uh = rot ? mw : mh;
+  const pad = 16;
+  const scale = Math.min((W - pad * 2) / uw, (H - pad * 2) / uh);
+  const ox = (W - uw * scale) / 2;
+  const oy = (H - uh * scale) / 2;
+  const pt = (x, z) => (rot
+    ? [ox + (z - minZ) * scale, oy + (maxX - x) * scale]
+    : [ox + (x - minX) * scale, oy + (z - minZ) * scale]);
+  const rect = (x0, z0, x1, z1) => {
+    const [ax, ay] = pt(x0, z0), [bx, by] = pt(x1, z1);
+    return [Math.min(ax, bx), Math.min(ay, by), Math.abs(bx - ax), Math.abs(by - ay)];
+  };
+
+  const [gx, gy, gw, gh] = rect(minX, minZ, maxX, maxZ);
+  ctx.fillStyle = hexCss(map.groundColor, '#2b323e');
+  ctx.fillRect(gx, gy, gw, gh);
+
+  for (const w of map.water ?? []) {
+    const [wx, wy, ww, wh] = rect(w.min[0], w.min[1], w.max[0], w.max[1]);
+    ctx.fillStyle = '#2f7db2';
+    ctx.fillRect(wx, wy, ww, wh);
+    ctx.strokeStyle = 'rgba(140, 215, 255, 0.45)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(wx, wy, ww, wh);
+  }
+
+  const boxes = map.boxes
+    .filter((bx) => bx.kind !== 'ground' && bx.max[1] > 0.15)
+    .sort((a, c) => a.max[1] - c.max[1]);
+  for (const bx of boxes) {
+    const [rx, ry, rw, rh] = rect(bx.min[0], bx.min[2], bx.max[0], bx.max[2]);
+    if (rw < 0.6 && rh < 0.6) continue;
+    ctx.fillStyle = hexCss(bx.color, '#7f8a99');
+    ctx.fillRect(rx, ry, Math.max(1.2, rw), Math.max(1.2, rh));
+    ctx.strokeStyle = 'rgba(10, 14, 20, 0.35)';
+    ctx.lineWidth = 0.75;
+    ctx.strokeRect(rx, ry, Math.max(1.2, rw), Math.max(1.2, rh));
+  }
+
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(gx, gy, gw, gh);
+
+  if (map.sites) {
+    for (const [label, s] of Object.entries(map.sites)) {
+      const [sx, sy, sw, sh] = rect(s.min[0], s.min[1], s.max[0], s.max[1]);
+      ctx.fillStyle = 'rgba(255, 210, 63, 0.28)';
+      ctx.fillRect(sx, sy, sw, sh);
+      ctx.strokeStyle = '#ffd23f';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(sx, sy, sw, sh);
+      ctx.font = '800 13px Inter, system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#0e131b';
+      ctx.fillText(label, sx + sw / 2 + 1, sy + sh / 2 + 1);
+      ctx.fillStyle = '#ffd23f';
+      ctx.fillText(label, sx + sw / 2, sy + sh / 2);
+    }
+  }
+
+  for (const r of map.rescue ?? []) {
+    const [rx, ry, rw, rh] = rect(r.min[0], r.min[1], r.max[0], r.max[1]);
+    ctx.fillStyle = 'rgba(90, 255, 120, 0.22)';
+    ctx.fillRect(rx, ry, rw, rh);
+    ctx.strokeStyle = '#5aff78';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(rx, ry, rw, rh);
+    ctx.font = '800 10px Inter, system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#c8ffd2';
+    ctx.fillText('RESCUE', rx + rw / 2, ry + rh / 2);
+  }
+  for (const h of map.hostages ?? []) {
+    const [hx, hy] = pt(h[0], h[2]);
+    ctx.beginPath();
+    ctx.arc(hx, hy, 3.5, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffd23f';
+    ctx.fill();
+    ctx.strokeStyle = '#0e131b';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+  }
+
+  const drawSpawn = (list, col, tag) => {
+    if (!list?.length) return;
+    let sx = 0, sz = 0;
+    for (const s of list) { sx += s.pos[0]; sz += s.pos[2]; }
+    const [px, py] = pt(sx / list.length, sz / list.length);
+    ctx.beginPath();
+    ctx.arc(px, py, 9, 0, Math.PI * 2);
+    ctx.fillStyle = col;
+    ctx.fill();
+    ctx.strokeStyle = '#0e131b';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.font = '800 9px Inter, system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#fff';
+    ctx.fillText(tag, px, py + 0.5);
+  };
+  drawSpawn(map.teamSpawns?.red, '#ff5a5f', 'R');
+  drawSpawn(map.teamSpawns?.blue, '#4f95ff', 'B');
+}
+
 function renderMapPick() {
   for (const b of mapPick.querySelectorAll('.map-btn')) {
     const on = b.dataset.map === settings.map;
@@ -217,11 +347,13 @@ function renderMapPick() {
     b.setAttribute('aria-checked', String(on));
   }
   const m = getMap(settings.map);
-  // The MAP button under PRACTICE shows the current pick.
-  const [a, b] = MAP_SWATCH[m.id] ?? ['#888', '#555'];
-  $('map-swatch').style.cssText = `--sw:${a};--sw2:${b}`;
-  $('map-name').textContent = m.name.toUpperCase();
-  $('map-kind').textContent = m.type === 'bomb' ? 'BOMB' : m.type === 'hostage' ? 'HOSTAGE' : 'DM';
+  const kind = m.type === 'bomb' ? 'BOMB' : m.type === 'hostage' ? 'HOSTAGE' : 'DM';
+  $('prac-map-name').textContent = m.name.toUpperCase();
+  const badge = $('prac-map-badge');
+  badge.textContent = kind;
+  badge.className = `prac-badge ${m.type}`;
+  $('prac-map-size').textContent = m.size ? m.size.toUpperCase() : '';
+  drawMapPreview(m);
   let note;
   const only = settings.weaponFilter !== 'all' ? ` · ${WEAPON_FILTERS[settings.weaponFilter].label}` : '';
   if (settings.mode === 'gungame') note = `<b>${m.name}</b> · Gun Game: every kill gives you the next gun, ${GG_LADDER.length} levels. Win with a knife kill on the last level`;
@@ -229,8 +361,7 @@ function renderMapPick() {
   else if (settings.mode !== 'teams') note = `<b>${m.name}</b> · Free for all deathmatch${only}. Pick Teams for ${MAP_TYPE_LABEL[m.type].toLowerCase()}.`;
   else if (m.type === 'bomb') note = `<b>${m.name}</b> · Rounds: Red plants the bomb at A or B, Blue defends`;
   else note = `<b>${m.name}</b> · Rounds: Blue rescues the hostages, Red guards them`;
-  $('map-note').innerHTML = note;
-  $('maps-note').innerHTML = note;
+  $('prac-map-note').innerHTML = note;
 }
 renderMapPick();
 mapPick.addEventListener('click', (e) => {
@@ -239,15 +370,11 @@ mapPick.addEventListener('click', (e) => {
   settings.map = b.dataset.map;
   saveSettings(settings);
   renderMapPick();
-  if (!net) {
-    loadMap(settings.map);
-    setupBots();
-  }
 });
 
-// Free for all / Teams, for both practice and online.
+// Practice mode switch (FFA / Teams / Gun Game).
 function renderModePick() {
-  for (const b of document.querySelectorAll('.mode-btn')) {
+  for (const b of document.querySelectorAll('#practice .mode-btn')) {
     const on = b.dataset.mode === settings.mode;
     b.classList.toggle('on', on);
     b.setAttribute('aria-checked', String(on));
@@ -256,7 +383,7 @@ function renderModePick() {
   $('weapons-row').classList.toggle('hidden', settings.mode !== 'ffa');
 }
 renderModePick();
-for (const b of document.querySelectorAll('.mode-btn')) {
+for (const b of document.querySelectorAll('#practice .mode-btn')) {
   b.addEventListener('click', () => {
     if (settings.mode === b.dataset.mode) return;
     settings.mode = b.dataset.mode;
@@ -268,28 +395,18 @@ for (const b of document.querySelectorAll('.mode-btn')) {
   });
 }
 
-// Live player counts on the mode buttons across active player-created servers.
-let modeCounts = null;
-function renderRoomCounts() {
-  for (const b of document.querySelectorAll('.mode-btn')) {
-    const n = modeCounts?.[b.dataset.mode];
-    let el = b.querySelector('.online-count');
-    if (!el) b.append((el = Object.assign(document.createElement('span'), { className: 'online-count' })));
-    el.textContent = n == null ? '' : `${n} online`;
-    el.classList.toggle('live', n > 0);
-  }
+function openPractice() {
+  botsBox.value = String(settings.bots);
+  $('m-diff').value = settings.difficulty;
+  weaponsBox.value = settings.weaponFilter;
+  renderModePick();
+  renderMapPick();
+  $('practice').classList.remove('hidden');
 }
-async function refreshRoomCounts() {
-  if (net || $('menu').classList.contains('hidden') || document.hidden) return;
-  const res = await fetchServers();
-  if (!res) { modeCounts = null; renderRoomCounts(); return; }
-  const counts = { ffa: 0, teams: 0, gungame: 0 };
-  for (const s of res.servers) if (s.mode in counts) counts[s.mode] += s.humans ?? 0;
-  modeCounts = counts;
-  renderRoomCounts();
+
+function closePractice() {
+  $('practice').classList.add('hidden');
 }
-refreshRoomCounts();
-setInterval(refreshRoomCounts, 5000);
 
 // The in-game hint follows the key binds. (The full list is in Settings > Controls.)
 function renderControls() {
@@ -310,26 +427,43 @@ function startAudio() {
 }
 for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, startAudio, { once: true });
 
+// Keep the main menu static and lightweight: only run the 3D render/sim loop
+// while inside a match (or connecting to an online room).
+let rafId = null;
+function startLoop() {
+  if (rafId !== null) return;
+  last = performance.now();
+  acc = 0;
+  rafId = requestAnimationFrame(frame);
+}
+function stopLoop() {
+  if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
+}
+
 function showPlaying() {
   $('menu').classList.add('hidden');
+  $('practice').classList.add('hidden');
   $('servers').classList.add('hidden');
   $('pause').classList.add('hidden');
   $('settings').classList.add('hidden');
+  canvas.classList.remove('hidden');
   hud.show(true);
   if (TOUCH) touch.show(true);
-  // Fullscreen first: switching to it cancels a pointer lock in flight.
-  else enterMatchScreen().then(() => input.lock());
+  else input.lock();
   input.inMatch = true;
   pausedAt = 0;
   mode = 'playing';
   audio.setSfx(true);
   music.set({ active: false });
+  startLoop();
 }
 
 function startPlaying() {
   startAudio();
   if (net) return showPlaying();
   if (!me) {
+    loadMap(settings.map);
+    setupBots(false);
     // A fresh match with a short countdown, so it doesn't start the instant
     // you click.
     me = game.addPlayer({ name: settings.name });
@@ -349,23 +483,24 @@ function clearPlayers() {
 
 function showMenu(status = '') {
   mode = 'menu';
+  stopLoop();
   setConsole(false);
   input.inMatch = false;
   touch?.show(false);
-  leaveMatchScreen();
   audio.setSfx(false);
   music.set({ active: true });
   if (buyMenu.open) setBuyMenu(false);
   input.unlock();
+  canvas.classList.add('hidden');
   $('pause').classList.add('hidden');
   $('servers').classList.add('hidden');
+  $('practice').classList.add('hidden');
   $('menu').classList.remove('hidden');
   hud.show(false);
   hud.showScores(false);
   $('play-online').disabled = false;
   $('net-status').textContent = status;
   $('net-status').classList.toggle('hidden', !status);
-  refreshRoomCounts();
 }
 
 // Connect to a specific online room id (used by PLAY ONLINE, Server Browser,
@@ -373,6 +508,7 @@ function showMenu(status = '') {
 function connectRoom(room, { map = settings.map, weaponFilter = settings.weaponFilter } = {}) {
   startAudio();
   $('servers').classList.add('hidden');
+  $('practice').classList.add('hidden');
   $('play-online').disabled = true;
   $('net-status').textContent = 'Connecting…';
   $('net-status').classList.remove('hidden');
@@ -405,6 +541,7 @@ function connectRoom(room, { map = settings.map, weaponFilter = settings.weaponF
     onRemove: (id) => { view.removeView(id); stepState.delete(id); },
     onAdmin: (msg) => onAdminReply(msg),
   });
+  startLoop();
 }
 
 function leaveOnline(status = '') {
@@ -421,8 +558,6 @@ function leaveOnline(status = '') {
     u.searchParams.delete('room');
     history.replaceState(null, '', u.pathname + u.search + u.hash);
   }
-  loadMap(settings.map);
-  setupBots();
   showMenu(status);
 }
 
@@ -627,7 +762,6 @@ $('srv-regions').addEventListener('click', (e) => {
     settings.region = cleanRegion(srvFilterRegion);
     srvCreateRegion = settings.region;
     saveSettings(settings);
-    refreshRoomCounts();
   }
   renderFilterRegions();
   renderServerList();
@@ -666,7 +800,6 @@ $('cs-regions').addEventListener('click', (e) => {
   srvCreateRegion = cleanRegion(b.dataset.region);
   settings.region = srvCreateRegion;
   saveSettings(settings);
-  refreshRoomCounts();
   renderCreateRegions();
 });
 $('srv-create').addEventListener('submit', async (e) => {
@@ -695,7 +828,9 @@ $('srv-create').addEventListener('submit', async (e) => {
   connectRoom(res.server.id, { map: res.server.map, weaponFilter: res.server.weapons });
 });
 
-$('play').addEventListener('click', startPlaying);
+$('play').addEventListener('click', openPractice);
+$('close-practice').addEventListener('click', closePractice);
+$('start-practice').addEventListener('click', startPlaying);
 $('play-online').addEventListener('click', () => openServerBrowser('browse'));
 $('resume').addEventListener('click', startPlaying);
 $('copy-invite').addEventListener('click', async () => {
@@ -713,11 +848,11 @@ $('copy-invite').addEventListener('click', async () => {
 });
 $('quit').addEventListener('click', () => {
   if (net) return leaveOnline();
-  if (me) { game.removePlayer(me.id); view.removeView(me.id); me = null; }
+  clearPlayers();
+  killInfo = null;
+  timers.length = 0;
   showMenu();
 });
-$('open-maps').addEventListener('click', () => $('maps').classList.remove('hidden'));
-$('close-maps').addEventListener('click', () => $('maps').classList.add('hidden'));
 const openSettings = () => $('settings').classList.remove('hidden');
 $('open-settings').addEventListener('click', openSettings);
 $('pause-settings').addEventListener('click', openSettings);
@@ -730,11 +865,11 @@ canvas.addEventListener('click', () => { if (!TOUCH && mode === 'playing' && !in
   if (joinParam) connectRoom(joinParam);
 }
 
-// Esc closes the Server Browser or Map Picker when on the main menu.
+// Esc closes the Server Browser, Practice menu or Settings when on the main menu.
 addEventListener('keydown', (e) => {
   if (e.code !== 'Escape' || mode !== 'menu') return;
   if (!$('servers').classList.contains('hidden')) closeServerBrowser();
-  else if (!$('maps').classList.contains('hidden')) $('maps').classList.add('hidden');
+  else if (!$('practice').classList.contains('hidden')) closePractice();
   else if (!$('settings').classList.contains('hidden') && !settingsPanel.capturing) $('settings').classList.add('hidden');
 });
 
@@ -779,7 +914,7 @@ function resumeByKey() {
   }
   if (TOUCH || input.locked) return startPlaying();
   // Resume once the browser hands the mouse back. If it refuses (it does
-  // after you pressed Esc yourself outside fullscreen), RESUME needs a click.
+  // after you pressed Esc yourself), RESUME needs a click.
   resumeOnLock = true;
   input.lock();
 }
@@ -789,36 +924,8 @@ input.on('lock', (locked) => {
   else if (locked && mode === 'paused' && resumeOnLock) { resumeOnLock = false; startPlaying(); }
 });
 
-// ---------- Browser shortcuts during a match ----------
-// A page can't stop Ctrl+W / Ctrl+T / Ctrl+N in a normal window. In
-// fullscreen, Chrome and Edge let us take the whole keyboard with the
-// Keyboard Lock API, so those (and Esc) come to the game instead; holding Esc
-// still leaves fullscreen. Elsewhere, closing the tab mid-match at least asks
-// first (beforeunload).
-let ownFullscreen = false;
-async function enterMatchScreen() {
-  if (!settings.fullscreen) return;
-  const el = document.documentElement;
-  if (!document.fullscreenElement && el.requestFullscreen) {
-    try {
-      await el.requestFullscreen({ navigationUI: 'hide' });
-      ownFullscreen = true;
-    } catch { /* not allowed here; play windowed */ }
-  }
-  lockKeys();
-}
-function lockKeys() {
-  if (document.fullscreenElement && navigator.keyboard?.lock) navigator.keyboard.lock().catch(() => {});
-}
-function leaveMatchScreen() {
-  navigator.keyboard?.unlock?.();
-  if (ownFullscreen && document.fullscreenElement) document.exitFullscreen().catch(() => {});
-  ownFullscreen = false;
-}
-document.addEventListener('fullscreenchange', () => {
-  if (!document.fullscreenElement) { ownFullscreen = false; navigator.keyboard?.unlock?.(); }
-  else if (mode !== 'menu') lockKeys();
-});
+// Guard against accidentally closing the tab mid-match (e.g. Ctrl+W, which
+// browsers reserve outside fullscreen and don't allow pages to intercept).
 addEventListener('beforeunload', (e) => {
   if (mode === 'menu') return;
   e.preventDefault();
@@ -2091,14 +2198,15 @@ function matchOverToMenu() {
   const status = '';
   if (scoresForced !== null) { scoresForced = null; showScoreboard(false); }
   if (net) return leaveOnline(status);
-  game.removePlayer(me.id);
-  view.removeView(me.id);
-  me = null;
+  clearPlayers();
   killInfo = null;
+  timers.length = 0;
   showMenu(status);
 }
 
 function frame(now) {
+  rafId = null;
+  if (mode === 'menu' && !net) return;
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
 
@@ -2123,13 +2231,13 @@ function frame(now) {
     }
   }
   matchOverToMenu();
+  if (mode === 'menu' && !net) return;
   updateView(dt, Math.min(1, acc / TICK_DT));
   view.render();
-  requestAnimationFrame(frame);
+  rafId = requestAnimationFrame(frame);
 }
 
 $('loading').classList.add('hidden');
-requestAnimationFrame(frame);
 
 // Handy for debugging in the console.
 window.stickshooter = { game, view, settings, input, hud, music, audio, get me() { return me; }, get net() { return net; } };

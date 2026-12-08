@@ -9,27 +9,13 @@ globalThis.localStorage = {
 const { loadSettings, DEFAULT_SETTINGS } = await import('../src/client/hud.js');
 const KEY = 'stickshooter.settings.v1';
 
-test('fullscreen in matches is off by default', () => {
+test('fullscreen setting is removed and stripped from old saves', () => {
   store.clear();
-  assert.equal(DEFAULT_SETTINGS.fullscreen, false);
-  assert.equal(loadSettings().fullscreen, false);
-});
-
-test('an old save holding the old default (on) is reset to off', () => {
-  store.set(KEY, JSON.stringify({ version: 5, fullscreen: true, fov: 70 }));
+  assert.equal('fullscreen' in DEFAULT_SETTINGS, false);
+  store.set(KEY, JSON.stringify({ version: 6, fullscreen: true, fov: 70 }));
   const s = loadSettings();
-  assert.equal(s.fullscreen, false);
+  assert.equal('fullscreen' in s, false);
   assert.equal(s.fov, 70);
-});
-
-test('an old save with fullscreen turned off stays off', () => {
-  store.set(KEY, JSON.stringify({ version: 5, fullscreen: false }));
-  assert.equal(loadSettings().fullscreen, false);
-});
-
-test('fullscreen turned on after this change is kept', () => {
-  store.set(KEY, JSON.stringify({ version: 6, fullscreen: true }));
-  assert.equal(loadSettings().fullscreen, true);
 });
 
 test('Shift crouches and C walks by default, with no second crouch key', async () => {

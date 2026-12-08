@@ -79,10 +79,10 @@ export class Input {
         return;
       }
       if (!isTyping(e) && (e.code === this.binds.scores || e.code === 'Tab' || (e.code === 'Space' && this.locked) || (e.code === 'Backspace' && this.menuKeys))) e.preventDefault();
-      // In a match, keep browser shortcuts from firing: Ctrl+S, Ctrl+D, F5,
-      // Alt+Left and so on. Players who bind crouch to Ctrl hit Ctrl+W/A/S/D
-      // all the time. Ctrl+W, Ctrl+T and Ctrl+N can't be stopped this way; the
-      // Keyboard Lock in fullscreen (main.js) handles those where supported.
+      // In a match, intercept browser shortcuts that JS is allowed to block
+      // (Ctrl+S, Ctrl+D, Ctrl+A, Ctrl+R, Ctrl+F, F1-F10, Alt+Left, etc.).
+      // Note: browsers reserve Ctrl+W / Ctrl+T / Ctrl+N at the browser level
+      // in normal tabs, so we cannot block those from page scripts.
       if (this.inMatch && !isTyping(e) && blockedShortcut(e)) e.preventDefault();
       if (e.repeat) return;
       this.keys.add(e.code);
@@ -97,7 +97,7 @@ export class Input {
       if (e.code === b.lastWeapon) this.pending.lastWeapon = true;
       if (e.code === b.jump) this.pending.jump = true;
       this.emit('key', e.code);
-    });
+    }, { capture: true });
     addEventListener('keyup', (e) => {
       this.keys.delete(e.code);
       this.emit('keyup', e.code);
