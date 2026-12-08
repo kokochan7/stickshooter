@@ -1373,9 +1373,12 @@ function handleEvent(e) {
     case 'roundLive':
       audio.play('go', { volume: 0.45 });
       break;
-    case 'roundEnd':
+    case 'roundEnd': {
       audio.play(me && e.winner === me.team ? 'win' : 'alert', { volume: 0.6 });
+      const reward = me && e.rewards?.[me.id];
+      if (reward) hud.moneyPop(reward);
       break;
+    }
     case 'plantStart':
     case 'defuseStart': {
       // Keypad presses while arming; a pliers click to start defusing.

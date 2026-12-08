@@ -12,7 +12,7 @@ import {
   U, ROUND_WIN_LIMIT, ROUND_FREEZE, ROUND_END_TIME, ROUND_TIME, LATE_JOIN, NEVER,
   BOMB_TIMER, PLANT_TIME, DEFUSE_TIME, DEFUSE_KIT_TIME, DEFUSE_RANGE, BOMB_RADIUS, BOMB_DAMAGE,
   BOMB_PLANT_REWARD, HOSTAGE_HEALTH, HOSTAGE_KILL_PENALTY, HOSTAGE_USE_RANGE, HOSTAGE_FOLLOW_DIST, HOSTAGE_SPEED, HOSTAGE_RESCUE_REWARD,
-  MAX_MONEY,
+  MAX_MONEY, ROUND_WIN_REWARD, LOSS_BASE, LOSS_STEP, LOSS_MAX, LOSS_MAX_AFTER_STREAK,
 } from './constants.js';
 import { movePlayer, forwardVec } from './movement.js';
 import { computeDamage } from './combat.js';
@@ -46,7 +46,14 @@ export function inRescueZone(map, pos) {
 }
 
 export function emptyRound() {
-  return { n: 0, state: 'none', freezeEnd: 0, endsAt: 0, nextAt: 0, winner: null, reason: null };
+  return { n: 0, state: 'none', freezeEnd: 0, endsAt: 0, nextAt: 0, winner: null, reason: null, planted: false };
+}
+
+export function emptyEcon() {
+  return {
+    red: { losses: 0, wins: 0, lossCap: LOSS_MAX },
+    blue: { losses: 0, wins: 0, lossCap: LOSS_MAX },
+  };
 }
 
 export function emptyBomb() {
@@ -64,6 +71,7 @@ export function startRound(g) {
   r.nextAt = 0;
   r.winner = null;
   r.reason = null;
+  r.planted = false;
   g.drops = [];
   g.nades = [];
   // Taken-over bots get their bodies back (gear and all) before the round.
@@ -132,11 +140,66 @@ export function endRound(g, winner, reason) {
   g.rounds[winner]++;
   for (const p of g.players) p.task = null;
   g.bomb.defuser = null;
-  g.emit({ type: 'roundEnd', winner, reason, n: r.n });
+  const rewards = awardRoundMoney(g, winner, reason);
+  g.emit({ type: 'roundEnd', winner, reason, n: r.n, rewards });
   if (g.rounds[winner] >= ROUND_WIN_LIMIT && g.match.state === 'live') {
     r.nextAt = NEVER;
     g.endMatch(null, winner);
   }
+}
+
+// CS 1.6 round-end economy:
+// - Winners receive $2,500–$3,600 depending on mode and end reason; a single
+//   win resets their loss streak, and 2+ consecutive wins cap their next loss
+//   streak at $3,000 instead of $3,400.
+// - Losers receive $1,400 on a first loss, +$500 per consecutive loss up to
+//   their cap ($3,400, or $3,000 after a 2+ win streak).
+// - Red gets +$800 per player on a bomb-mode loss if they planted the bomb.
+// - Blue gets +$850 per player for every rescued hostage (win or loss).
+// - Living Red players/bots receive $0 on a bomb-mode timeout without a plant.
+function awardRoundMoney(g, winner, reason) {
+  const loser = winner === 'red' ? 'blue' : 'red';
+  const wEcon = g.econ[winner];
+  const lEcon = g.econ[loser];
+  wEcon.wins++;
+  wEcon.losses = 0;
+  wEcon.lossCap = wEcon.wins >= 2 ? LOSS_MAX_AFTER_STREAK : LOSS_MAX;
+  lEcon.wins = 0;
+  lEcon.losses++;
+
+  const winPay = ROUND_WIN_REWARD[g.objective]?.[reason] ?? 3250;
+  const lossPay = Math.min(lEcon.lossCap, LOSS_BASE + LOSS_STEP * (lEcon.losses - 1));
+
+  const bombPlanted = g.round.planted || g.bomb.state === 'planted' || g.bomb.state === 'defused' || g.bomb.state === 'exploded';
+  const redPlantBonus = g.objective === 'bomb' && winner === 'blue' && bombPlanted ? BOMB_PLANT_REWARD : 0;
+  const rescued = g.objective === 'hostage' ? g.hostages.filter((h) => h.state === 'rescued').length : 0;
+  const blueHostageBonus = rescued * HOSTAGE_RESCUE_REWARD;
+  const redTimeoutPenalty = g.objective === 'bomb' && winner === 'blue' && reason === 'time' && !bombPlanted;
+
+  const teamPay = {
+    [winner]: winPay,
+    [loser]: lossPay,
+  };
+  teamPay.red += redPlantBonus;
+  teamPay.blue += blueHostageBonus;
+
+  const rewards = {};
+  for (const p of g.players) {
+    if (!(p.team in teamPay)) continue;
+    // A bot currently controlled by a human receives its money via the
+    // controller's active balance (copied back in releaseBot).
+    if (p.controlledBy) continue;
+    const base = teamPay[p.team];
+    const pay = redTimeoutPenalty && p.team === 'red' && p.alive ? 0 : base;
+    p.money = Math.min(MAX_MONEY, p.money + pay);
+    rewards[p.id] = pay;
+    // A human controlling a bot died earlier in the round, so their own
+    // balance always gets the team payout (not the living timeout $0).
+    if (p.controlling) {
+      p.ownMoney = Math.min(MAX_MONEY, p.ownMoney + base);
+    }
+  }
+  return rewards;
 }
 
 // May this dead player spawn right now? Only before a round goes live (or
@@ -240,8 +303,8 @@ function plant(g, p) {
   b.explodeAt = g.time + BOMB_TIMER;
   b.defuser = null;
   p.task = null;
+  g.round.planted = true;
   takeC4(g, p);
-  p.money = Math.min(MAX_MONEY, p.money + BOMB_PLANT_REWARD);
   g.emit({ type: 'planted', pid: p.id, site: b.site, pos: b.pos });
 }
 
@@ -449,7 +512,6 @@ function updateHostage(g, h, dt) {
   if (h.state === 'follow' && inRescueZone(g.map, h.pos)) {
     h.state = 'rescued';
     h.alive = false;
-    if (leader) leader.money = Math.min(MAX_MONEY, leader.money + HOSTAGE_RESCUE_REWARD);
     g.emit({ type: 'rescued', pid: h.leader, id: h.id });
     h.leader = null;
   }

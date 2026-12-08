@@ -3,8 +3,7 @@
 // Online, the same Game runs inside a Cloudflare Durable Object (worker/room.js)
 // and clients mirror it from snapshots (src/net/online.js).
 import {
-  U, TICK_DT, MAX_HEALTH, RESPAWN_TIME, START_MONEY, MAX_MONEY, KILL_REWARD, KILL_STREAK_STEP, KILL_REWARD_MAX,
-  FFA_KILL_REWARD, MULTI_KILL_WINDOW,
+  U, TICK_DT, MAX_HEALTH, RESPAWN_TIME, START_MONEY, MAX_MONEY, KILL_REWARD, MULTI_KILL_WINDOW,
   TAG_SPEED_MUL, TAG_RECOVER_TIME, STAND_EYE, DUCK_EYE, GRAVITY,
   FFA_KILL_LIMIT, TEAM_KILL_LIMIT, MATCH_OVER_TIME, START_DELAY,
   DROP_LIFETIME, PICKUP_RANGE, TOUCH_RANGE, RECOIL_SCALE, NEVER, WATER_SPEED_MUL,
@@ -123,6 +122,7 @@ export class Game {
     // Objective rounds (see objective.js).
     this.round = Obj.emptyRound();
     this.rounds = { red: 0, blue: 0 };
+    this.econ = Obj.emptyEcon();
     this.bomb = Obj.emptyBomb();
     this.hostages = [];
     this.plan = 'A';
@@ -257,6 +257,7 @@ export class Game {
     this.match = { state: 'live', endsAt: 0, winner: null, winnerTeam: null, winnerName: '' };
     this.teamKills = { red: 0, blue: 0 };
     this.rounds = { red: 0, blue: 0 };
+    this.econ = Obj.emptyEcon();
     this.round = Obj.emptyRound();
     this.bomb = Obj.emptyBomb();
     this.hostages = [];
@@ -1633,11 +1634,9 @@ export class Game {
     }
   }
 
-  // Money for p's next kill: flat in free for all; in teams it grows with each
-  // kill p has made this round (this life, in team deathmatch).
-  killReward(p) {
-    if (this.mode !== 'teams') return FFA_KILL_REWARD;
-    return Math.min(KILL_REWARD_MAX, KILL_REWARD + KILL_STREAK_STEP * p.roundKills);
+  // Flat $300 per enemy kill regardless of weapon used (Gun Game pays $0).
+  killReward() {
+    return KILL_REWARD;
   }
 
   // Helpers used by bots and the client.

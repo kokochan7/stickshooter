@@ -99,6 +99,7 @@ test('snapshots carry the match state and the guns on the ground', () => {
   const g = new Game(YARD, { seed: 4 });
   const a = g.addPlayer({ name: 'A' });
   g.spawn(a);
+  a.money = 16000;
   g.buy(a, 'ak47');
   g.kill(a, null, null, false, false);
   const drops = JSON.parse(JSON.stringify(packDrops(g.drops)));
@@ -117,6 +118,7 @@ test('LagHistory rewinds 420 ms back so high-ping shots on moving targets regist
   g.spawn(a); g.spawn(b);
   a.pos = [0, 0, -6]; a.prevPos = [0, 0, -6]; a.yaw = 0; a.pitch = 0; a.frozenUntil = 0;
   b.pos = [0, 0, -14]; b.prevPos = [0, 0, -14]; b.yaw = Math.PI; b.frozenUntil = 0;
+  a.money = 16000;
   g.buy(a, 'awp', true);
   a.deployEnd = a.nextAttack = 0;
 
@@ -153,6 +155,7 @@ test('server cmd queue blocks speedhacking and never invents phantom shots durin
   const a = g.addPlayer({ name: 'A', team: 'ffa' });
   g.spawn(a);
   a.pos = [0, 0, -6]; a.vel = [0, 0, 0]; a.yaw = 0; a.frozenUntil = 0;
+  a.money = 16000;
   g.buy(a, 'ak47', true);
   a.deployEnd = a.nextAttack = 0;
 

@@ -5,7 +5,7 @@ import { runAdmin, MAX_BOTS } from '../src/sim/admin.js';
 import { WEAPONS } from '../src/sim/weapons.js';
 import { MAPS } from '../src/maps/index.js';
 import {
-  KILL_REWARD, KILL_STREAK_STEP, KILL_REWARD_MAX, FFA_KILL_REWARD, MULTI_KILL_WINDOW, MAX_MONEY,
+  KILL_REWARD, MULTI_KILL_WINDOW, MAX_MONEY,
 } from '../src/sim/constants.js';
 
 function setup(mode = 'ffa') {
@@ -72,32 +72,29 @@ test('give, heal, god, slay, map and unknown commands', () => {
   assert.ok(runAdmin(g, host, me, 'help').lines.length > 5);
 });
 
-test('free for all pays the same for every kill', () => {
+test('free for all pays $300 per kill regardless of weapon', () => {
   const { g, me } = setup();
   me.money = 0;
-  for (let i = 0; i < 3; i++) {
-    const v = g.addPlayer({ name: 'V' + i });
+  for (const w of [WEAPONS.usp, WEAPONS.ak47, WEAPONS.awp, WEAPONS.knife]) {
+    const v = g.addPlayer({ name: 'V' + w.id });
     g.spawn(v);
-    g.kill(v, me, WEAPONS.ak47, false, false);
+    g.kill(v, me, w, false, false);
   }
-  assert.equal(me.money, FFA_KILL_REWARD * 3);
+  assert.equal(KILL_REWARD, 300);
+  assert.equal(me.money, KILL_REWARD * 4);
 });
 
-test('teams pays more for each kill in the same round (life), then resets', () => {
+test('teams pays a flat $300 per kill regardless of weapon or streak', () => {
   const { g, me } = setup('teams');
   g.spawn(me);
   me.money = 0;
-  const kills = 10;
-  let expect = 0;
-  for (let i = 0; i < kills; i++) {
+  const weapons = [WEAPONS.glock18, WEAPONS.mp5, WEAPONS.m4a1, WEAPONS.awp, WEAPONS.knife];
+  for (let i = 0; i < weapons.length; i++) {
     const v = g.addPlayer({ name: 'V' + i, team: 'blue' });
     g.spawn(v);
-    g.kill(v, me, WEAPONS.ak47, false, false);
-    expect += Math.min(KILL_REWARD_MAX, KILL_REWARD + KILL_STREAK_STEP * i);
+    g.kill(v, me, weapons[i], false, false);
   }
-  assert.equal(me.money, expect);
-  assert.ok(KILL_REWARD + KILL_STREAK_STEP > KILL_REWARD);
-  g.spawn(me); // a new life starts the streak over
+  assert.equal(me.money, KILL_REWARD * weapons.length);
   assert.equal(g.killReward(me), KILL_REWARD);
 });
 

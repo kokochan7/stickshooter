@@ -54,15 +54,22 @@ export const DUCK_EYE = 1.0;
 export const MAX_HEALTH = 100;
 export const MAX_ARMOR = 100;
 export const RESPAWN_TIME = 3;
-export const START_MONEY = 16000; // practice mode: everything is affordable
+export const START_MONEY = 800;
 export const MAX_MONEY = 16000;
-// Kill money. Free for all pays the same for every kill. Teams pays more for
-// each kill you get in the same round (in team deathmatch a "round" is one
-// life): KILL_REWARD, then + KILL_STREAK_STEP per kill, up to KILL_REWARD_MAX.
-export const KILL_REWARD = 500;
-export const KILL_STREAK_STEP = 250;
-export const KILL_REWARD_MAX = 2500;
-export const FFA_KILL_REWARD = 800;
+// Flat kill reward regardless of weapon used (Gun Game pays $0).
+export const KILL_REWARD = 300;
+// Round-end payouts (CS 1.6 economy), indexed by objective mode and reason.
+export const ROUND_WIN_REWARD = {
+  bomb: { bomb: 3500, defused: 3600, eliminated: 3250, time: 3250 },
+  hostage: { rescued: 2500, eliminated: 3000, time: 3250 },
+};
+// Losing a round pays LOSS_BASE on the first loss and increases by LOSS_STEP
+// per consecutive loss up to LOSS_MAX (or LOSS_MAX_AFTER_STREAK if the team
+// won at least two rounds in a row right before losing).
+export const LOSS_BASE = 1400;
+export const LOSS_STEP = 500;
+export const LOSS_MAX = 3400;
+export const LOSS_MAX_AFTER_STREAK = 3000;
 // Kills this close together (seconds) chain into a double kill, triple
 // kill and so on, announced by voice.
 export const MULTI_KILL_WINDOW = 4;
@@ -132,7 +139,7 @@ export const BOMB_PLANT_REWARD = 800;
 export const HOSTAGE_USE_RANGE = 1.9;
 export const HOSTAGE_FOLLOW_DIST = 1.7;
 export const HOSTAGE_SPEED = 230; // CS units/s
-export const HOSTAGE_RESCUE_REWARD = 1000;
+export const HOSTAGE_RESCUE_REWARD = 850;
 export const HOSTAGE_HEALTH = 100;
 // Killing hostages: the 1st in a round costs $1000, the 2nd $2000, the 3rd $3000...
 export const HOSTAGE_KILL_PENALTY = 1000;

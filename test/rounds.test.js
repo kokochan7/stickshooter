@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Game, emptyCmd } from '../src/sim/game.js';
 import { MAPS } from '../src/maps/index.js';
-import { TICK_DT, ROUND_FREEZE, ROUND_WIN_LIMIT, NEVER, BUY_TIME } from '../src/sim/constants.js';
+import { TICK_DT, ROUND_FREEZE, ROUND_WIN_LIMIT, NEVER, BUY_TIME, ROUND_WIN_REWARD } from '../src/sim/constants.js';
 import { sanitizeCmd } from '../src/net/protocol.js';
 
 function run(g, seconds, cmdFor = () => null) {
@@ -146,11 +146,12 @@ test('playing a bot: kills and deaths are the bot\'s, and it gets its body back 
   // The round ends with you alive in the bot: the bot keeps the body.
   g.kill(enemy, me, null, false, false);
   const money = me.money;
+  const winPay = ROUND_WIN_REWARD.bomb.eliminated;
   run(g, 6);
   assert.equal(g.round.n, 2);
   assert.equal(me.controlling, null);
-  assert.equal(bot.money, money, 'the bot gets its money back, kill rewards included');
-  assert.equal(me.money, 800, 'your own money again');
+  assert.equal(bot.money, money + winPay, 'the bot gets its money back, kill and round rewards included');
+  assert.equal(me.money, 800 + winPay, 'your own money plus round reward');
   assert.equal(bot.weapons.primary?.id, 'm4a1', 'the bot keeps its gun');
   assert.equal(me.weapons.primary, null, 'you start over with a pistol');
   assert.equal(me.deaths, myDeaths);

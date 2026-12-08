@@ -36,6 +36,7 @@ function blast(g, owner, x, z) {
 test('the HE grenade is bought from Equipment into its own slot without leaving your gun', () => {
   const { g, a } = setup();
   assert.ok(EQUIPMENT.includes('hegrenade'));
+  a.money = 16000;
   g.buy(a, 'ak47');
   const money = a.money;
   assert.ok(g.buy(a, 'hegrenade'));
@@ -49,6 +50,7 @@ test('the HE grenade is bought from Equipment into its own slot without leaving 
 
 test('hold fire to pull the pin, let go to throw; it goes off after the fuse and your gun comes back', () => {
   const { g, a } = setup();
+  a.money = 16000;
   g.buy(a, 'ak47');
   g.buy(a, 'hegrenade');
   run(g, 0.05, (p) => (p === a ? look(p, { slot: 'grenade' }) : null));

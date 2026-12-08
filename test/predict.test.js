@@ -22,6 +22,7 @@ function setup(gun = 'ak47') {
   server.spawn(a); server.spawn(b);
   a.pos = [0, 0, -6]; a.vel = [0, 0, 0]; a.yaw = 0; a.pitch = 0; a.frozenUntil = 0;
   b.pos = [0, 0, -16]; b.yaw = Math.PI; b.frozenUntil = 0; b.health = 1e6;
+  a.money = 16000;
   server.buy(a, gun, true);
   a.deployEnd = a.nextAttack = 0;
   server.drainEvents();

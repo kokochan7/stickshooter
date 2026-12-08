@@ -64,6 +64,7 @@ test('the start freeze stops movement and damage, then lets go', () => {
 
 test('dying drops the gun, it can be picked up and it expires', () => {
   const { g, a, b } = duel();
+  b.money = 16000;
   g.buy(b, 'ak47');
   g.kill(b, a, WEAPONS.usp, false, false);
   assert.equal(g.drops.length, 1);
@@ -86,6 +87,7 @@ test('dying drops the gun, it can be picked up and it expires', () => {
 
 test('picking up swaps with the gun in that slot', () => {
   const { g, a } = duel();
+  a.money = 16000;
   g.buy(a, 'mp5');
   const d = { id: 99, weapon: { id: 'awp', clip: 10, reserve: 30 }, pos: [a.pos[0], 0, a.pos[2] - 0.5], vel: [0, 0, 0], yaw: 0, rest: true, expiresAt: g.time + 5, noPickup: { pid: 0, until: 0 } };
   g.drops.push(d);
