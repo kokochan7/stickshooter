@@ -1,8 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Game, emptyCmd } from '../src/sim/game.js';
+import { TICK_DT } from '../src/sim/constants.js';
 import { isEnemy } from '../src/sim/combat.js';
 import { sanitizeCmd, cleanName, packOwn, packOther, packDrops, roomMode, pickRoom } from '../src/net/protocol.js';
+import { createClientState, enqueueCmds, nextStepsForClient, LagHistory, MAX_CATCHUP_TICKS } from '../src/net/server.js';
 import { YARD } from '../src/maps/yard.js';
 
 test('free-for-all players are enemies, teammates are not', () => {
@@ -103,4 +105,79 @@ test('snapshots carry the match state and the guns on the ground', () => {
   assert.equal(m.state, 'live');
   assert.deepEqual(m.teamKills, { red: 0, blue: 0 });
   assert.ok('frozenUntil' in packOwn(a));
+});
+
+test('LagHistory rewinds 420 ms back so high-ping shots on moving targets register', () => {
+  const g = new Game(YARD, { seed: 7 });
+  const a = g.addPlayer({ name: 'A', team: 'ffa' });
+  const b = g.addPlayer({ name: 'B', team: 'ffa' });
+  g.spawn(a); g.spawn(b);
+  a.pos = [0, 0, -6]; a.prevPos = [0, 0, -6]; a.yaw = 0; a.pitch = 0; a.frozenUntil = 0;
+  b.pos = [0, 0, -14]; b.prevPos = [0, 0, -14]; b.yaw = Math.PI; b.frozenUntil = 0;
+  g.buy(a, 'awp', true);
+  a.deployEnd = a.nextAttack = 0;
+
+  const history = new LagHistory();
+  let shotViewTime = 0;
+  g.lagComp = (shooter) => history.rewind(shooter, shotViewTime);
+
+  // Record B standing right in A's sights at t = 0, then strafe B far off to the right for 420 ms.
+  history.record(g);
+  const seenAt = g.time;
+  const ticks = Math.round(0.42 / TICK_DT);
+  for (let i = 0; i < ticks; i++) {
+    g.tick(new Map([
+      [a.id, { ...emptyCmd(), yaw: 0, pitch: 0 }],
+      [b.id, { ...emptyCmd(), side: 1, yaw: Math.PI, pitch: 0 }],
+    ]));
+    history.record(g);
+  }
+  const bLivePos = [...b.pos];
+  assert.ok(Math.abs(bLivePos[0]) > 1.5, `B moved well clear of crosshair (${bLivePos[0].toFixed(2)} m)`);
+
+  // A (with ~300 ms RTT + 120 ms interp) shoots at where B was 420 ms ago.
+  shotViewTime = seenAt;
+  g.tick(new Map([
+    [a.id, { ...emptyCmd(), fire: true, yaw: 0, pitch: 0 }],
+    [b.id, { ...emptyCmd(), side: 1, yaw: Math.PI, pitch: 0 }],
+  ]));
+  assert.ok(!b.alive || b.health < 100, '420 ms lag-compensated shot registered on moving target');
+  assert.ok(Math.abs(b.pos[0] - bLivePos[0]) < 0.2, 'B was restored after the rewind trace');
+});
+
+test('server cmd queue blocks speedhacking and never invents phantom shots during outages', () => {
+  const g = new Game(YARD, { seed: 8 });
+  const a = g.addPlayer({ name: 'A', team: 'ffa' });
+  g.spawn(a);
+  a.pos = [0, 0, -6]; a.vel = [0, 0, 0]; a.yaw = 0; a.frozenUntil = 0;
+  g.buy(a, 'ak47', true);
+  a.deployEnd = a.nextAttack = 0;
+
+  const c = createClientState();
+  c.player = a;
+  c.lastLife = a.life;
+
+  // Flood 50 cmds in a single batch (attempting to speedhack).
+  const flood = Array.from({ length: 50 }, () => ({ ...emptyCmd(), fwd: 1, fire: true, yaw: 0, pitch: 0 }));
+  enqueueCmds(c, { seq: 50, cmds: flood });
+
+  // Run 10 server ticks: client must execute at most 10 cmds (1 per server tick), never 50.
+  for (let i = 0; i < 10; i++) {
+    const step = nextStepsForClient(c, g.time + TICK_DT);
+    g.tick(new Map([[a.id, step]]));
+  }
+  assert.equal(c.ack, 10, 'cannot execute more cmds than server ticks elapsed');
+
+  // Now simulate a 500 ms outage (empty queue) after last cmd had fire: true.
+  c.queue.length = 0;
+  const clipBefore = a.weapons.primary.clip;
+  g.drainEvents();
+  for (let i = 0; i < MAX_CATCHUP_TICKS + 32; i++) {
+    const step = nextStepsForClient(c, g.time + TICK_DT);
+    g.tick(new Map([[a.id, step]]));
+  }
+  assert.equal(a.weapons.primary.clip, clipBefore, 'outage never invents phantom shots');
+  assert.equal(g.drainEvents().filter((e) => e.type === 'shot').length, 0);
+  // Debt must be capped at MAX_CATCHUP_TICKS.
+  assert.ok(g.time - c.cmdTime <= (MAX_CATCHUP_TICKS + 0.5) * TICK_DT);
 });

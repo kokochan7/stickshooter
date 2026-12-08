@@ -14,7 +14,7 @@
 //   { t: 'admin', key, line, login }           admin console command; key = the ADMIN_KEY secret
 // server -> client
 //   { t: 'welcome', id, mode, map, weapons, time, tickRate, snapEvery }
-//   { t: 'snap', time, ack, me, players: [...], events: [...], match, drops: [...], nades: [...], obj }
+//   { t: 'snap', time, ack, ackTime, me, players: [...], events: [...], match, drops: [...], nades: [...], obj }
 //     obj = Game.objectiveInfo(): rounds, the bomb and the hostages (null outside objective rounds)
 //     match = Game.matchInfo(): state 'live' | 'over', endsAt, winner, winnerTeam, teamKills
 //     drops = guns on the ground: { id, w, pos, yaw, exp }
@@ -26,11 +26,12 @@
 //   { t: 'map', map }  an admin changed the map (the match restarts on it)
 //   (an outdated client is closed with code 4002 and a "refresh" reason)
 
-export const PROTOCOL_VERSION = 23; // 23: Depot removed, wider rivers on Frost, Canal and Dunes (22: hostages can be shot, hostageHit and hostageKilled) (21: map props resized into real cover) (20: free for all weapon filter) (19: Gun Game mode (ggLevel)) (18: Warehouse garage shut + east door, layered bot nav) (17: Warehouse map, hostage follow fix) (16: flashbang removed)
+export const PROTOCOL_VERSION = 24; // 24: high-latency/jitter netcode fixes (ackTime, replay RNG sync, catch-up cmd queue, 500 ms lag comp, adaptive interp) (23: Depot removed, wider rivers on Frost, Canal and Dunes) (22: hostages can be shot, hostageHit and hostageKilled) (21: map props resized into real cover) (20: free for all weapon filter) (19: Gun Game mode (ggLevel)) (18: Warehouse garage shut + east door, layered bot nav) (17: Warehouse map, hostage follow fix) (16: flashbang removed)
 export const SNAP_EVERY = 4; // ticks per snapshot: 128 Hz sim -> 32 Hz snapshots
 export const SEND_EVERY = 2; // client sends a cmd batch every 2 ticks (64 Hz)
-export const INTERP_DELAY = 0.1; // remote players are drawn 100 ms in the past
-export const MAX_LAG_COMP = 0.2; // the server rewinds at most 200 ms
+export const INTERP_DELAY = 0.1; // baseline: remote players are drawn 100 ms in the past
+export const MAX_INTERP_DELAY = 0.25; // adaptive ceiling under heavy jitter / TCP stalls
+export const MAX_LAG_COMP = 0.5; // the server rewinds at most 500 ms (CS 1.6 sv_maxunlag)
 export const MAX_HUMANS = 10;
 export const BOT_FILL = 0; // bots keep the room at this many players until humans fill it (0 = no bots)
 export const DEFAULT_ROOM = 'public';

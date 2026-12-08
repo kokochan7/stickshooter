@@ -11,7 +11,7 @@
 //   spread lands in the same place on both;
 // - hits and kills come from server events, so the server decides every hit
 //   (with lag compensation, see worker/room.js).
-import { SEND_EVERY, INTERP_DELAY, DEFAULT_ROOM, PROTOCOL_VERSION } from './protocol.js';
+import { SEND_EVERY, INTERP_DELAY, MAX_INTERP_DELAY, DEFAULT_ROOM, PROTOCOL_VERSION } from './protocol.js';
 import { applyObjectiveInfo } from '../sim/objective.js';
 import { TICK_DT } from '../sim/constants.js';
 import { emptyWeapons } from '../sim/game.js';
@@ -72,6 +72,14 @@ export class OnlineSession {
     // Server time our newest cmd will run at (our own gun's clock).
     this.predTime = 0;
     this.predicted = []; // { type, weapon, at } shown locally, not yet confirmed
+    // Adaptive remote-player interpolation delay: starts at INTERP_DELAY (100 ms)
+    // and widens smoothly under jitter / TCP stalls so players don't freeze/warp.
+    this.interpDelay = INTERP_DELAY;
+    this.targetInterp = INTERP_DELAY;
+    this.lastInterpAt = null;
+    this.stallMisses = 0;
+    // Visual reconciliation offset smoothed toward zero over ~80 ms.
+    this.posError = [0, 0, 0];
 
     this.ws = new WebSocket(url);
     this.ws.onopen = () => this.send({ t: 'hello', v: PROTOCOL_VERSION, name, map, weapons: weaponFilter });
@@ -105,7 +113,7 @@ export class OnlineSession {
   }
 
   viewTime() {
-    return this.serverTime() - INTERP_DELAY;
+    return this.serverTime() - this.interpDelay;
   }
 
   receive(msg) {
@@ -124,6 +132,7 @@ export class OnlineSession {
         // An admin changed the map; the room restarts the match on it.
         this.onMap?.(msg.map);
         this.snaps = [];
+        this.posError = [0, 0, 0];
         break;
       case 'admin':
         this.onAdmin?.(msg);
@@ -139,10 +148,28 @@ export class OnlineSession {
 
   syncClock(serverTime) {
     const sample = serverTime - performance.now() / 1000;
-    // Snapshots arrive late by a varying amount, so trust the earliest-looking
-    // (largest) offset and drift slowly when the network gets better/worse.
-    if (this.offset === null || Math.abs(sample - this.offset) > 0.5) this.offset = sample;
-    else this.offset = sample > this.offset ? sample : lerp(this.offset, sample, 0.02);
+    if (this.offset === null || Math.abs(sample - this.offset) > 1.5) {
+      // First sync, tab resumed from background, or map clock reset.
+      this.offset = sample;
+      this.stallMisses = 0;
+      return;
+    }
+    const lateness = this.offset - sample;
+    if (lateness > 0) {
+      // Snapshot arrived later than our baseline: widen the interpolation
+      // target instead of hard-snapping the clock backward on a TCP stall.
+      const want = Math.min(MAX_INTERP_DELAY, Math.max(INTERP_DELAY, INTERP_DELAY + lateness + 0.03));
+      if (want > this.targetInterp) this.targetInterp = lerp(this.targetInterp, want, 0.35);
+      if (lateness > 0.5 && ++this.stallMisses >= 6) {
+        this.offset = lerp(this.offset, sample, 0.25);
+      } else {
+        this.offset = lerp(this.offset, sample, 0.02);
+      }
+    } else {
+      // Lower-latency packet (closer to true min latency): trust the sample.
+      this.stallMisses = 0;
+      this.offset = sample;
+    }
   }
 
   mirror(state) {
@@ -208,22 +235,53 @@ export class OnlineSession {
     const me = g.getPlayer(this.myId);
     if (me) {
       const wasReady = this.me !== null;
+      const oldPos = wasReady ? [me.pos[0], me.pos[1], me.pos[2]] : null;
+      const oldLife = me.life;
+      const savedStep = me.stepOffset;
       this.me = me;
       Object.assign(me, msg.me);
+      me.stepOffset = savedStep;
       this.pending = this.pending.filter((c) => c.seq > msg.ack);
-      // The snapshot is the state right after the acked cmd ran at msg.time;
-      // each later cmd runs one tick after the one before it.
-      let t = msg.time;
+      // The snapshot is the state right after the acked cmd ran at ackTime
+      // (or msg.time when caught up); each later cmd runs one tick after.
+      let t = msg.ackTime ?? msg.time;
+      const savedTime = g.time;
       for (const c of this.pending) {
         t += TICK_DT;
         if (!me.alive) continue;
+        g.time = t;
         g.moveStep(me, c.cmd);
         this.stepWeapon(me, c.cmd, t, false);
       }
+      g.time = savedTime;
+      me.stepOffset = savedStep;
       this.predTime = t;
       if (!wasReady) {
         me.prevPos = [...me.pos];
+        this.posError = [0, 0, 0];
         this.onWelcome?.(me);
+      } else if (me.alive && me.life === oldLife) {
+        const dx = oldPos[0] - me.pos[0];
+        const dy = oldPos[1] - me.pos[1];
+        const dz = oldPos[2] - me.pos[2];
+        const err = Math.hypot(dx, dy, dz);
+        if (err > 0.002 && err < 2.5) {
+          // Keep prevPos continuous across the correction and ease the visual
+          // error offset out over ~80 ms instead of snapping the camera.
+          me.prevPos[0] -= dx; me.prevPos[1] -= dy; me.prevPos[2] -= dz;
+          this.posError[0] += dx; this.posError[1] += dy; this.posError[2] += dz;
+          const total = Math.hypot(this.posError[0], this.posError[1], this.posError[2]);
+          if (total > 2.5) {
+            const s = 2.5 / total;
+            this.posError[0] *= s; this.posError[1] *= s; this.posError[2] *= s;
+          }
+        } else if (err >= 2.5) {
+          me.prevPos = [...me.pos];
+          this.posError = [0, 0, 0];
+        }
+      } else {
+        me.prevPos = [...me.pos];
+        this.posError = [0, 0, 0];
       }
     }
 
@@ -275,7 +333,10 @@ export class OnlineSession {
     me.prevDuck = me.duckAmount;
     this.predTime += TICK_DT;
     if (me.alive) {
+      const savedTime = this.game.time;
+      this.game.time = this.predTime;
       this.game.moveStep(me, cmd);
+      this.game.time = savedTime;
       this.stepWeapon(me, cmd, this.predTime, true);
     }
     if (this.outbox.length >= SEND_EVERY) {
@@ -287,9 +348,34 @@ export class OnlineSession {
 
   // Place remote players at viewTime(). Call once per rendered frame.
   interpolate() {
+    const now = performance.now() / 1000;
+    const dt = this.lastInterpAt === null ? 0 : Math.min(0.1, Math.max(0, now - this.lastInterpAt));
+    this.lastInterpAt = now;
+    if (dt > 0) {
+      // Smoothly decay visual reconciliation error (~80 ms time constant).
+      const decay = Math.exp(-dt / 0.08);
+      this.posError[0] *= decay; this.posError[1] *= decay; this.posError[2] *= decay;
+      if (Math.hypot(this.posError[0], this.posError[1], this.posError[2]) < 1e-4) {
+        this.posError[0] = this.posError[1] = this.posError[2] = 0;
+      }
+      // Slowly relax the adaptive interpolation target back toward baseline.
+      this.targetInterp = Math.max(INTERP_DELAY, this.targetInterp - dt * 0.015);
+      // Slew interpDelay monotonically so viewTime() never moves backward:
+      // growing at <= 0.35 s/s keeps d(viewTime)/dt >= 0.65 > 0.
+      if (this.interpDelay < this.targetInterp) {
+        this.interpDelay = Math.min(this.targetInterp, this.interpDelay + dt * 0.35);
+      } else if (this.interpDelay > this.targetInterp) {
+        this.interpDelay = Math.max(this.targetInterp, this.interpDelay - dt * 0.02);
+      }
+    }
     const snaps = this.snaps;
     if (!snaps.length) return;
     const t = this.viewTime();
+    const newest = snaps[snaps.length - 1].time;
+    if (t > newest + 0.005) {
+      const shortage = t - newest;
+      this.targetInterp = Math.min(MAX_INTERP_DELAY, Math.max(this.targetInterp, this.interpDelay + shortage + 0.03));
+    }
     let a = snaps[0], b = snaps[0];
     for (let i = 0; i < snaps.length; i++) {
       if (snaps[i].time <= t) a = snaps[i];
@@ -302,8 +388,9 @@ export class OnlineSession {
       const sa = a.players.get(p.id) ?? b.players.get(p.id);
       const sb = b.players.get(p.id) ?? sa;
       if (!sa) continue;
-      // Don't slide someone across the map when they respawn.
-      const k = sa.alive === sb.alive ? f : 1;
+      // Don't slide someone across the map when they respawn or a round restarts.
+      const jumped = sa.alive !== sb.alive || Math.hypot(sa.pos[0] - sb.pos[0], sa.pos[2] - sb.pos[2]) > 4;
+      const k = jumped ? 1 : f;
       const pos = [lerp(sa.pos[0], sb.pos[0], k), lerp(sa.pos[1], sb.pos[1], k), lerp(sa.pos[2], sb.pos[2], k)];
       p.pos = pos;
       p.prevPos = pos;

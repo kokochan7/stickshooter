@@ -6,24 +6,19 @@
 // client a snapshot with the last cmd seq it consumed so the client can
 // reconcile its prediction.
 import { DurableObject } from 'cloudflare:workers';
-import { Game, emptyCmd } from '../src/sim/game.js';
+import { Game } from '../src/sim/game.js';
 import { BotBrain } from '../src/sim/bot.js';
 import { runAdmin, MAX_BOTS } from '../src/sim/admin.js';
 import { TICK_DT, TICK_RATE, BOT_NAMES } from '../src/sim/constants.js';
 import { MAPS, getMap, DEFAULT_MAP } from '../src/maps/index.js';
 import {
-  PROTOCOL_VERSION, SNAP_EVERY, MAX_LAG_COMP, MAX_HUMANS, BOT_FILL,
-  packOwn, packOther, packDrops, packNades, packSmokes, sanitizeCmd, cleanName, cleanMap, roomMode,
+  PROTOCOL_VERSION, SNAP_EVERY, MAX_HUMANS, BOT_FILL,
+  packOwn, packOther, packDrops, packNades, packSmokes, cleanName, cleanMap, roomMode,
 } from '../src/net/protocol.js';
+import { createClientState, enqueueCmds, nextStepsForClient, LagHistory } from '../src/net/server.js';
 
 // Wrong admin passwords a connection may try before it's ignored.
 const MAX_ADMIN_FAILS = 5;
-const MAX_QUEUE = 16; // cmds accepted per client before old ones are dropped
-// Client and server clocks drift, so a queue can slowly fill up. Beyond this
-// many cmds (~30 ms) we fold the oldest into the next one instead of letting
-// the extra latency build up.
-const QUEUE_TARGET = 4;
-const HISTORY = Math.ceil(MAX_LAG_COMP / TICK_DT) + 2;
 const LOOP_MS = 1000 / 64;
 
 export class GameRoom extends DurableObject {
@@ -32,7 +27,7 @@ export class GameRoom extends DurableObject {
     this.game = new Game(getMap(DEFAULT_MAP));
     this.clients = new Map(); // ws -> client
     this.brains = new Map(); // bot id -> BotBrain
-    this.history = []; // recent tick states for lag compensation
+    this.history = new LagHistory(); // recent tick states for lag compensation
     this.loop = null;
     // Bot count an admin asked for (null = the usual BOT_FILL), and their skill.
     this.botTarget = null;
@@ -62,7 +57,7 @@ export class GameRoom extends DurableObject {
   }
 
   newClient() {
-    return { player: null, queue: [], last: emptyCmd(), ack: 0, viewTime: 0, adminFails: 0 };
+    return createClientState();
   }
 
   // RPC for GET /api/rooms.
@@ -113,17 +108,7 @@ export class GameRoom extends DurableObject {
       }));
       this.start();
     } else if (msg.t === 'cmds' && c.player && Array.isArray(msg.cmds)) {
-      const cmds = msg.cmds.slice(-MAX_QUEUE);
-      const firstSeq = (msg.seq | 0) - cmds.length + 1;
-      cmds.forEach((cmd, i) => {
-        const seq = firstSeq + i;
-        if (seq > c.ack + c.queue.length) c.queue.push({ seq, cmd: sanitizeCmd(cmd) });
-      });
-      // A client that falls far behind skips ahead instead of lagging forever.
-      while (c.queue.length > MAX_QUEUE) c.ack = c.queue.shift().seq;
-      // Each cmd carries its own view time (used when it's run, below); the
-      // batch's is only a fallback.
-      if (Number.isFinite(msg.vt) && !cmds.some((x) => Number.isFinite(x?.vt))) c.viewTime = msg.vt;
+      enqueueCmds(c, msg);
     } else if (msg.t === 'admin' && c.player) {
       this.admin(ws, c, msg);
     } else if (msg.t === 'ping') {
@@ -164,7 +149,7 @@ export class GameRoom extends DurableObject {
         const g = this.game;
         g.setMap(MAPS[id]);
         for (const [pid, b] of this.brains) this.brains.set(pid, new BotBrain(g, g.getPlayer(pid), null, this.difficulty));
-        this.history = [];
+        this.history.clear();
         g.restartMatch();
         const msg = JSON.stringify({ t: 'map', map: id });
         for (const [ws, c] of this.clients) if (c.player) try { ws.send(msg); } catch { /* closed */ }
@@ -231,32 +216,15 @@ export class GameRoom extends DurableObject {
 
   tick() {
     const g = this.game;
+    const nextTime = g.time + TICK_DT;
     const cmds = new Map();
     for (const c of this.clients.values()) {
       if (!c.player) continue;
-      while (c.queue.length > QUEUE_TARGET) {
-        const old = c.queue.shift();
-        c.ack = old.seq;
-        mergePresses(old.cmd, c.queue[0].cmd);
-      }
-      const next = c.queue.shift();
-      if (next) {
-        c.ack = next.seq;
-        c.last = next.cmd;
-        // Shots in this cmd are lag compensated to what the shooter was
-        // looking at when they made it, not when the batch arrived (the cmd
-        // may have waited in the queue a few ticks).
-        if (next.cmd.vt !== null) c.viewTime = next.cmd.vt;
-        cmds.set(c.player.id, next.cmd);
-      } else {
-        // Nothing arrived in time: keep holding the same keys, but don't
-        // repeat one-shot presses.
-        cmds.set(c.player.id, { ...c.last, reload: false, slot: null, lastWeapon: false, actions: null });
-      }
+      cmds.set(c.player.id, nextStepsForClient(c, nextTime));
     }
     for (const [id, b] of this.brains) cmds.set(id, b.think(TICK_DT));
     g.tick(cmds);
-    this.record();
+    this.history.record(g);
 
     this.pendingEvents ??= [];
     for (const e of g.drainEvents()) this.pendingEvents.push(e);
@@ -276,55 +244,22 @@ export class GameRoom extends DurableObject {
     for (const [ws, c] of this.clients) {
       if (!c.player) continue;
       try {
-        ws.send(JSON.stringify({ t: 'snap', time: g.time, ack: c.ack, me: packOwn(c.player), players, events, match, drops, nades, smokes, obj }));
+        ws.send(JSON.stringify({
+          t: 'snap', time: g.time, ack: c.ack, ackTime: c.cmdTime ?? g.time,
+          me: packOwn(c.player), players, events, match, drops, nades, smokes, obj,
+        }));
       } catch { /* closed; webSocketClose cleans up */ }
     }
   }
 
   // ---------- Lag compensation ----------
 
-  record() {
-    const g = this.game;
-    this.history.push({
-      time: g.time,
-      players: g.players.map((p) => ({ p, pos: [...p.pos], yaw: p.yaw, ducked: p.ducked, duckAmount: p.duckAmount })),
-    });
-    if (this.history.length > HISTORY) this.history.shift();
-  }
-
   // Move everyone except the shooter back to where the shooter saw them, and
   // return a function that puts them back.
   rewind(shooter) {
     const c = [...this.clients.values()].find((x) => x.player === shooter);
-    if (!c || !this.history.length) return null;
-    const t = Math.max(this.game.time - MAX_LAG_COMP, Math.min(this.game.time, c.viewTime));
-    // The two recorded ticks either side of t, blended the same way the
-    // shooter's browser blends snapshots, so the hitboxes sit exactly where
-    // the stickmen were drawn.
-    const hist = this.history;
-    let i = hist.length - 1;
-    while (i > 0 && hist[i - 1].time >= t) i--;
-    const b = hist[i], a = hist[Math.max(0, i - 1)];
-    const f = b.time > a.time ? Math.max(0, Math.min(1, (t - a.time) / (b.time - a.time))) : 1;
-    const before = new Map(a.players.map((s) => [s.p, s]));
-    const saved = [];
-    for (const sb of b.players) {
-      const p = sb.p;
-      if (p === shooter || !p.alive) continue;
-      let sa = before.get(p) ?? sb;
-      // A respawn between the two ticks: don't blend across the map.
-      if (Math.hypot(sa.pos[0] - sb.pos[0], sa.pos[2] - sb.pos[2]) > 1) sa = sb;
-      saved.push({ p, pos: p.pos, yaw: p.yaw, ducked: p.ducked, duckAmount: p.duckAmount });
-      p.pos = [sa.pos[0] + (sb.pos[0] - sa.pos[0]) * f, sa.pos[1] + (sb.pos[1] - sa.pos[1]) * f, sa.pos[2] + (sb.pos[2] - sa.pos[2]) * f];
-      p.yaw = f < 0.5 ? sa.yaw : sb.yaw;
-      p.ducked = f < 0.5 ? sa.ducked : sb.ducked;
-      p.duckAmount = sa.duckAmount + (sb.duckAmount - sa.duckAmount) * f;
-    }
-    return () => {
-      for (const s of saved) {
-        s.p.pos = s.pos; s.p.yaw = s.yaw; s.p.ducked = s.ducked; s.p.duckAmount = s.duckAmount;
-      }
-    };
+    if (!c) return null;
+    return this.history.rewind(shooter, c.viewTime);
   }
 }
 
@@ -338,17 +273,4 @@ function equalBytes(x, y) {
   let d = x.length ^ y.length;
   for (let i = 0; i < x.length; i++) d |= x[i] ^ y[i];
   return d === 0;
-}
-
-// Keep one-shot presses from a cmd we're skipping so a click or key tap
-// isn't lost.
-function mergePresses(from, into) {
-  into.fire ||= from.fire;
-  into.alt ||= from.alt;
-  into.jump ||= from.jump;
-  into.reload ||= from.reload;
-  into.lastWeapon ||= from.lastWeapon;
-  into.use ||= from.use;
-  into.slot ??= from.slot;
-  if (from.actions) into.actions = [...from.actions, ...(into.actions ?? [])];
 }

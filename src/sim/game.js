@@ -683,7 +683,11 @@ export class Game {
 
   // ---------- Tick ----------
 
-  // cmds: Map<playerId, cmd>
+  // cmds: Map<playerId, cmd | null | Array<{ cmd, time?, before? }>>
+  // - cmd: normal single tick at this.time
+  // - null: client queue is briefly starved; skip alive sim this tick instead
+  //   of inventing movement/fire (dead players still respawn on schedule)
+  // - Array: catch-up steps run at their own timestamps (<= this.time)
   tick(cmds) {
     this.time += TICK_DT;
     this.tickCount++;
@@ -696,34 +700,55 @@ export class Game {
       p.prevPunch[0] = p.punch[0]; p.prevPunch[1] = p.punch[1];
       p.prevDuck = p.duckAmount;
 
-      const cmd = cmds.get(p.id) ?? emptyCmd();
-      if (!p.alive) {
-        // Dead players can still change team, but not buy.
-        if (cmd.actions) for (const a of cmd.actions) if (a.type === 'team' || a.type === 'takeover') this.handleAction(p, a);
-        if (p.alive) continue; // took over a bot
-        if (this.time >= p.respawnAt && (!this.objective || Obj.canSpawnNow(this))) {
+      const entry = cmds.has(p.id) ? cmds.get(p.id) : emptyCmd();
+      if (entry === null) {
+        if (!p.alive && this.time >= p.respawnAt && (!this.objective || Obj.canSpawnNow(this))) {
           this.spawn(p);
           if (this.objective) p.frozenUntil = this.round.freezeEnd;
         }
         continue;
       }
-      if (cmd.actions) for (const a of cmd.actions) this.handleAction(p, a);
-      if (this.objective) Obj.playerUse(this, p, this.frozen(p) ? { ...cmd, use: false } : cmd);
-      if (this.mode === 'gungame') this.ggUpkeep(p);
-
-      this.moveStep(p, cmd, dt);
-      // Frozen (match start / match over): look, switch and buy, but no shooting.
-      this.updateWeapon(p, this.frozen(p) ? { ...cmd, fire: false, alt: false } : cmd, dt);
-      this.touchDrops(p);
-      if (this.objective === 'bomb') Obj.touchBomb(this, p);
-
-      // Fell out of the world.
-      if (p.pos[1] < -20) this.kill(p, null, null, false, false);
+      if (Array.isArray(entry)) {
+        const savedTime = this.time;
+        for (const step of entry) {
+          step.before?.();
+          if (step.time !== undefined) this.time = step.time;
+          this.tickPlayer(p, step.cmd, dt);
+        }
+        this.time = savedTime;
+      } else {
+        this.tickPlayer(p, entry, dt);
+      }
     }
     this.updateDrops(dt);
     this.updateNades(dt);
     this.updateSmokes();
     if (this.objective) Obj.update(this, dt);
+  }
+
+  tickPlayer(p, cmd, dt = TICK_DT) {
+    if (!p.alive) {
+      // Dead players can still change team, but not buy.
+      if (cmd.actions) for (const a of cmd.actions) if (a.type === 'team' || a.type === 'takeover') this.handleAction(p, a);
+      if (p.alive) return; // took over a bot
+      if (this.time >= p.respawnAt && (!this.objective || Obj.canSpawnNow(this))) {
+        this.spawn(p);
+        if (this.objective) p.frozenUntil = this.round.freezeEnd;
+      }
+      return;
+    }
+    if (cmd.actions) for (const a of cmd.actions) this.handleAction(p, a);
+    if (this.objective) Obj.playerUse(this, p, this.frozen(p) ? { ...cmd, use: false } : cmd);
+    if (this.mode === 'gungame') this.ggUpkeep(p);
+
+    this.moveStep(p, cmd, dt);
+    // Frozen (match start / match over): look, switch and buy, but no shooting.
+    this.updateWeapon(p, this.frozen(p) ? { ...cmd, fire: false, alt: false } : cmd, dt);
+    this.touchDrops(p);
+    if (this.objective === 'bomb') Obj.touchBomb(this, p);
+
+    // Fell out of the world.
+    if (p.pos[1] < -20) this.kill(p, null, null, false, false);
   }
 
   // Look + movement for one tick. Also used by online clients to predict
@@ -1346,13 +1371,16 @@ export class Game {
     const up = cross(right, fwd);
     const origin = this.eyePos(p);
 
+    const pellets = def.pellets ?? 1;
     if (this.replaying) {
+      // Match the 4 rand() draws per pellet in the trace loop below so kick()
+      // receives the exact same RNG state as the server and live prediction.
+      for (let i = 0; i < pellets * 4; i++) rand();
       this.kick(p, def, state, rand);
       this.afterShot(p, def);
       return;
     }
 
-    const pellets = def.pellets ?? 1;
     const ends = [];
     const impacts = [];
     const hitsByVictim = new Map();

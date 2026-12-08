@@ -4,9 +4,10 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { Game, emptyCmd } from '../src/sim/game.js';
 import { WEAPONS } from '../src/sim/weapons.js';
-import { RECOIL_SCALE } from '../src/sim/constants.js';
+import { RECOIL_SCALE, TICK_DT } from '../src/sim/constants.js';
 import { OnlineSession } from '../src/net/online.js';
-import { packOwn, packOther, sanitizeCmd } from '../src/net/protocol.js';
+import { packOwn, packOther, sanitizeCmd, INTERP_DELAY, MAX_INTERP_DELAY } from '../src/net/protocol.js';
+import { createClientState, enqueueCmds, nextStepsForClient } from '../src/net/server.js';
 import { YARD } from '../src/maps/yard.js';
 
 const json = (x) => JSON.parse(JSON.stringify(x));
@@ -36,13 +37,13 @@ function setup(gun = 'ak47') {
   const net = new OnlineSession(client, { url: 'ws://test', name: 'A' });
   sessions.push(net);
   net.receive({ t: 'welcome', id: a.id, mode: 'ffa', map: 'yard', time: server.time });
-  const snap = (ack, events) => json({
-    t: 'snap', time: server.time, ack, me: packOwn(a), players: server.players.map(packOther),
+  const snap = (ack, events, ackTime = server.time) => json({
+    t: 'snap', time: server.time, ack, ackTime, me: packOwn(a), players: server.players.map(packOther),
     events, match: server.matchInfo(), drops: [], nades: [], obj: null,
   });
   net.receive(snap(0, []));
   net.interpolate();
-  return { server, a, b, net, snap };
+  return { server, a, b, net, snap, sent };
 }
 
 // Runs fire for ticks [from, to) with the server LAG ticks behind the client.
@@ -82,6 +83,89 @@ test('predicted shots go exactly where the server puts them', () => {
   assert.ok(Math.abs(s.net.me.punch[0] - s.a.punch[0]) < 1e-9, 'recoil matches the server');
 });
 
+test('high-ping (250 ms) AK47 and shotgun sprays stay synced across snapshot replays', () => {
+  for (const gun of ['ak47', 'autoshotgun']) {
+    const s = setup(gun);
+    const { serverShots, clientShots } = play(s, { ticks: 320, from: 10, to: 220, lag: 32, yaw: () => 0.35 });
+    assert.ok(serverShots.length >= 4, `${gun}: server fired ${serverShots.length}`);
+    assert.equal(clientShots.length, serverShots.length, `${gun}: no duplicate or missing shots`);
+    for (let i = 0; i < serverShots.length; i++) {
+      for (let p = 0; p < serverShots[i].ends.length; p++) {
+        for (let k = 0; k < 3; k++) {
+          assert.ok(Math.abs(clientShots[i].ends[p][k] - serverShots[i].ends[p][k]) < 1e-6, `${gun} shot ${i} pellet ${p} matches server`);
+        }
+      }
+    }
+    assert.equal(s.net.me.recoilDir, s.a.recoilDir, `${gun}: recoilDir matches server`);
+    assert.ok(Math.abs(s.net.me.punch[0] - s.a.punch[0]) < 1e-9, `${gun}: vertical punch matches server`);
+    assert.ok(Math.abs(s.net.me.punch[1] - s.a.punch[1]) < 1e-9, `${gun}: horizontal punch matches server`);
+  }
+});
+
+test('mid-spray movement through a 180 ms TCP stall causes zero rubber-banding and exact spray', () => {
+  const s = setup('ak47');
+  const { server, a, net, snap, sent } = s;
+  const c = createClientState();
+  c.player = a;
+
+  const wire = []; // FIFO TCP delivery queue: { deliverAt, msg }
+  const serverShots = [], clientShots = [];
+  let events = [];
+  let maxPosErr = 0;
+
+  for (let tick = 0; tick < 360; tick++) {
+    // Move + spray; trigger a 23-tick (~180 ms) TCP stall mid-spray (ticks 90..112).
+    const cmd = {
+      ...emptyCmd(),
+      fwd: tick < 200 ? 1 : 0,
+      side: tick >= 60 && tick < 160 ? 1 : 0,
+      fire: tick >= 20 && tick < 220,
+      yaw: Math.sin(tick / 20) * 0.04,
+      pitch: 0,
+    };
+    const sentBefore = sent.length;
+    net.tick(cmd);
+    for (let m = sentBefore; m < sent.length; m++) {
+      const msg = sent[m];
+      if (msg.t !== 'cmds') continue;
+      // 16 ticks one-way (~125 ms) + 23-tick TCP retransmit stall during 90..112.
+      const baseDeliver = tick + 16;
+      const deliverAt = tick >= 90 && tick <= 112 ? 113 + 16 : baseDeliver;
+      wire.push({ deliverAt, msg });
+    }
+
+    // FIFO delivery (WebSocket runs over TCP).
+    while (wire.length && wire[0].deliverAt <= tick) enqueueCmds(c, wire.shift().msg);
+
+    const nextTime = server.time + TICK_DT;
+    const step = nextStepsForClient(c, nextTime);
+    server.tick(new Map([[a.id, step]]));
+    for (const e of server.drainEvents()) {
+      events.push(e);
+      if (e.type === 'shot') serverShots.push(e);
+    }
+
+    if (tick % 4 === 3) {
+      const beforePos = [...net.me.pos];
+      net.receive(snap(c.ack, events, c.cmdTime));
+      events = [];
+      const err = Math.hypot(beforePos[0] - net.me.pos[0], beforePos[1] - net.me.pos[1], beforePos[2] - net.me.pos[2]);
+      if (err > maxPosErr) maxPosErr = err;
+    }
+    net.interpolate();
+    for (const e of net.drainEvents()) if (e.type === 'shot') clientShots.push(e);
+  }
+
+  assert.ok(serverShots.length >= 15, `server fired ${serverShots.length}`);
+  assert.equal(clientShots.length, serverShots.length, 'no phantom or dropped shots across TCP stall');
+  assert.ok(maxPosErr < 1e-6, `zero rubber-banding across 180 ms stall (got ${maxPosErr})`);
+  for (let i = 0; i < serverShots.length; i++) {
+    for (let k = 0; k < 3; k++) {
+      assert.ok(Math.abs(clientShots[i].ends[0][k] - serverShots[i].ends[0][k]) < 1e-6, `shot ${i} matches server across stall`);
+    }
+  }
+});
+
 test('tapping a pistol predicts one shot per click, no extras', () => {
   const s = setup('deagle');
   const { serverShots, clientShots } = play(s, { lag: 9, fire: (i) => i > 5 && i % 33 < 2 });
@@ -97,6 +181,29 @@ test('prediction never deals damage; only the server does', () => {
   assert.equal(s.net.game.getPlayer(s.b.id).health, s.b.health, 'client health comes from the server');
   assert.ok(s.b.health < 1e6, 'the server registered hits');
   assert.ok(before >= 0);
+});
+
+test('reconciliation smooths small corrections into posError instead of snapping', () => {
+  const s = setup();
+  const { server, a, net, snap } = s;
+  // Server nudges the player by 0.25 m (e.g. after a player bump or tagging).
+  a.pos[0] += 0.25;
+  net.receive(snap(0, []));
+  assert.ok(Math.abs(net.posError[0] + 0.25) < 1e-6, 'visual offset absorbs the correction');
+  // Simulate 100 ms passing so posError decays smoothly toward 0.
+  net.lastInterpAt = performance.now() / 1000 - 0.1;
+  net.interpolate();
+  assert.ok(Math.abs(net.posError[0]) < 0.1, 'posError decays over 100 ms');
+});
+
+test('syncClock resists a 600 ms TCP stall without snapping and widens adaptive interp', () => {
+  const s = setup();
+  const { net } = s;
+  const baseOffset = net.offset;
+  // Simulate a snapshot arriving 600 ms late.
+  net.syncClock(net.serverTime() - 0.6);
+  assert.ok(Math.abs(net.offset - baseOffset) < 0.05, 'single 600 ms stall does not hard-snap offset');
+  assert.ok(net.targetInterp > INTERP_DELAY && net.targetInterp <= MAX_INTERP_DELAY, 'targetInterp widens smoothly');
 });
 
 test('cmds carry the view time the server lag compensates to', () => {

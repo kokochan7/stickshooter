@@ -1304,9 +1304,10 @@ function updateView(dt, alpha) {
   if (me && me.alive && mode !== 'menu') {
     const duck = lerp(me.prevDuck, me.duckAmount, alpha);
     const eye = STAND_EYE + (DUCK_EYE - STAND_EYE) * duck;
-    const px = lerp(me.prevPos[0], me.pos[0], alpha);
-    const py = lerp(me.prevPos[1], me.pos[1], alpha) - me.stepOffset + eye;
-    const pz = lerp(me.prevPos[2], me.pos[2], alpha);
+    const err = net ? net.posError : null;
+    const px = lerp(me.prevPos[0], me.pos[0], alpha) + (err ? err[0] : 0);
+    const py = lerp(me.prevPos[1], me.pos[1], alpha) - me.stepOffset + eye + (err ? err[1] : 0);
+    const pz = lerp(me.prevPos[2], me.pos[2], alpha) + (err ? err[2] : 0);
     punchP = lerp(me.prevPunch[0], me.punch[0], alpha) * DEG;
     punchY = lerp(me.prevPunch[1], me.punch[1], alpha) * DEG;
     const ease = 1 - Math.exp(-dt / SHAKE_EASE);
