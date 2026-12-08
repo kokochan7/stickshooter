@@ -8,7 +8,7 @@ export const U = 0.025;
 // Fixed simulation rate. Rendering runs at the display rate (60/120/144 Hz)
 // and interpolates between ticks, so the sim stays deterministic and easy to
 // run on a server later.
-export const TICK_RATE = 128;
+export const TICK_RATE = 120;
 export const TICK_DT = 1 / TICK_RATE;
 
 // Movement (CS 1.6 defaults: sv_gravity 800, sv_accelerate 5, sv_airaccelerate 10,
@@ -115,6 +115,31 @@ export const TOUCH_RANGE = 0.8;
 // ROUND_WIN_LIMIT rounds wins the match. Red attacks (plants the bomb, guards
 // the hostages), Blue defends (defuses, rescues).
 export const ROUND_WIN_LIMIT = 7;
+export const WIN_LIMIT_RANGE = { ffa: [5, 200], dm: [5, 200], rounds: [1, 30] };
+
+export function winRuleKind(mode, map) {
+  if (mode === 'gungame') return 'gungame';
+  if (mode === 'teams') return map?.type === 'bomb' || map?.type === 'hostage' ? 'rounds' : 'dm';
+  return 'ffa';
+}
+
+export function defaultWinLimit(mode, map) {
+  const k = winRuleKind(mode, map);
+  if (k === 'rounds') return ROUND_WIN_LIMIT;
+  if (k === 'dm') return TEAM_KILL_LIMIT;
+  if (k === 'ffa') return FFA_KILL_LIMIT;
+  return null;
+}
+
+export function cleanWinLimit(n, mode, map) {
+  const k = winRuleKind(mode, map);
+  if (k === 'gungame') return null;
+  const def = defaultWinLimit(mode, map);
+  const v = Math.round(Number(n));
+  if (!Number.isFinite(v) || v <= 0) return def;
+  const [lo, hi] = WIN_LIMIT_RANGE[k];
+  return Math.max(lo, Math.min(hi, v));
+}
 export const ROUND_FREEZE = 4;
 export const ROUND_END_TIME = 5;
 export const ROUND_TIME = { bomb: 115, hostage: 150 };

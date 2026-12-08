@@ -5,7 +5,7 @@
 import {
   U, TICK_DT, MAX_HEALTH, RESPAWN_TIME, START_MONEY, MAX_MONEY, KILL_REWARD, MULTI_KILL_WINDOW,
   TAG_SPEED_MUL, TAG_RECOVER_TIME, STAND_EYE, DUCK_EYE, GRAVITY,
-  FFA_KILL_LIMIT, TEAM_KILL_LIMIT, MATCH_OVER_TIME, START_DELAY,
+  FFA_KILL_LIMIT, TEAM_KILL_LIMIT, ROUND_WIN_LIMIT, cleanWinLimit, MATCH_OVER_TIME, START_DELAY,
   DROP_LIFETIME, PICKUP_RANGE, TOUCH_RANGE, RECOIL_SCALE, NEVER, WATER_SPEED_MUL,
   NADE_FUSE, NADE_GRAVITY, NADE_PIN_TIME, NADE_SWITCH_TIME, NADE_BOUNCE, NADE_RADIUS,
   PLAYER_RADIUS, STAND_HEIGHT, HITGROUP_MUL, BUY_TIME, ROUND_FREEZE, SMOKE_GROW, SMOKE_FADE, SMOKE_HEIGHT, SMOKE_MAX_WAIT,
@@ -90,11 +90,13 @@ export function shotRng(playerId, shotSeed) {
 }
 
 export class Game {
-  constructor(map, { seed = Date.now(), mode = 'ffa', weaponFilter = 'all' } = {}) {
+  constructor(map, { seed = Date.now(), mode = 'ffa', weaponFilter = 'all', winLimit = null } = {}) {
     this.mode = MODES.includes(mode) ? mode : 'ffa';
     // Free for all weapon filter (see WEAPON_FILTERS); team modes ignore it.
     this.weaponFilter = cleanWeaponFilter(weaponFilter);
+    this.winLimit = null;
     this.setMap(map);
+    if (winLimit != null) this.setWinLimit(winLimit);
     this.players = [];
     this.time = 0;
     this.tickCount = 0;
@@ -130,6 +132,7 @@ export class Game {
 
   // Load a map. Call restartMatch() afterwards to put everyone in it.
   setMap(map) {
+    const prevObj = !!this.objective;
     this.map = map;
     this.world = new World(map.boxes);
     this._nav = null;
@@ -137,6 +140,7 @@ export class Game {
     this.nades = [];
     this.smokes = [];
     this.objective = Obj.objectiveFor(this.mode, map);
+    if (prevObj !== !!this.objective) this.winLimit = null;
     if (this.round) { this.round = Obj.emptyRound(); this.bomb = Obj.emptyBomb(); this.hostages = []; }
   }
 
@@ -172,8 +176,18 @@ export class Game {
     return false;
   }
 
+  setWinLimit(n) {
+    this.winLimit = n == null ? null : cleanWinLimit(n, this.mode, this.map);
+  }
+
   killLimit() {
+    if (this.winLimit != null && !this.objective) return this.winLimit;
     return this.mode === 'teams' ? TEAM_KILL_LIMIT : FFA_KILL_LIMIT;
+  }
+
+  roundLimit() {
+    if (this.winLimit != null && this.objective) return this.winLimit;
+    return ROUND_WIN_LIMIT;
   }
 
   frozen(p) {
@@ -226,8 +240,11 @@ export class Game {
   // Switch mode and put everyone on a team that fits it. Bots are dealt out
   // after humans so the humans stay balanced too.
   setMode(mode) {
+    const prevMode = this.mode;
+    const prevObj = !!this.objective;
     this.mode = MODES.includes(mode) ? mode : 'ffa';
     this.objective = Obj.objectiveFor(this.mode, this.map);
+    if (prevMode !== this.mode || prevObj !== !!this.objective) this.winLimit = null;
     const order = [...this.players.filter((p) => !p.isBot), ...this.players.filter((p) => p.isBot)];
     for (const p of order) p.team = null;
     for (const p of order) p.team = this.defaultTeam();
@@ -1467,7 +1484,7 @@ export class Game {
       else p.nextAttack = t + def.burst.cycle;
       return;
     }
-    // Fire rate: keep the cadence exact across 128 Hz ticks.
+    // Fire rate: keep the cadence exact across 120 Hz ticks.
     if (t - p.nextAttack > TICK_DT * 1.5) p.nextAttack = t;
     p.nextAttack += def.scopedCycle && p.zoom > 0 ? def.scopedCycle : def.cycle;
 
@@ -1660,8 +1677,8 @@ export class Game {
       if (this.ggKill(attacker, victim, def)) this.endMatch(attacker, null);
     } else if (attacker && attacker !== victim && this.match.state === 'live' && !this.objective) {
       if (this.mode === 'teams') {
-        if (this.teamKills[attacker.team] >= TEAM_KILL_LIMIT) this.endMatch(null, attacker.team);
-      } else if (attacker.kills >= FFA_KILL_LIMIT) {
+        if (this.teamKills[attacker.team] >= this.killLimit()) this.endMatch(null, attacker.team);
+      } else if (attacker.kills >= this.killLimit()) {
         this.endMatch(attacker, null);
       }
     }

@@ -71,3 +71,24 @@ test('a crosshair the player changed is kept', () => {
   s = loadSettings();
   assert.deepEqual([s.chSize, s.chDot, s.chDynamic], [8, false, true]);
 });
+
+test('maxFps defaults to 240 and clamps to 60..240', () => {
+  store.clear();
+  assert.equal(loadSettings().maxFps, 240);
+  store.set(KEY, JSON.stringify({ version: 8, maxFps: 30 }));
+  assert.equal(loadSettings().maxFps, 60);
+  store.set(KEY, JSON.stringify({ version: 8, maxFps: 144 }));
+  assert.equal(loadSettings().maxFps, 144);
+  store.set(KEY, JSON.stringify({ version: 8, maxFps: 500 }));
+  assert.equal(loadSettings().maxFps, 240);
+});
+
+test('custom win limits default and clamp per rule kind', () => {
+  store.clear();
+  let s = loadSettings();
+  assert.deepEqual([s.winFfa, s.winTeamKills, s.winRounds], [25, 50, 7]);
+  store.set(KEY, JSON.stringify({ version: 8, winFfa: 1, winTeamKills: 999, winRounds: 13 }));
+  s = loadSettings();
+  assert.deepEqual([s.winFfa, s.winTeamKills, s.winRounds], [5, 200, 13]);
+});
+

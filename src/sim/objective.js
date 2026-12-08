@@ -142,7 +142,7 @@ export function endRound(g, winner, reason) {
   g.bomb.defuser = null;
   const rewards = awardRoundMoney(g, winner, reason);
   g.emit({ type: 'roundEnd', winner, reason, n: r.n, rewards });
-  if (g.rounds[winner] >= ROUND_WIN_LIMIT && g.match.state === 'live') {
+  if (g.rounds[winner] >= g.roundLimit() && g.match.state === 'live') {
     r.nextAt = NEVER;
     g.endMatch(null, winner);
   }

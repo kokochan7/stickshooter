@@ -3,8 +3,8 @@
 // Practice runs the Game locally with bots. Online, the Game is a mirror of a
 // server room (src/net/online.js) and only our own movement is simulated here.
 //
-// Loop: the sim ticks at a fixed 128 Hz; rendering runs at the display rate
-// (uncapped requestAnimationFrame, so 120/144 Hz screens get 120/144 FPS) and
+// Loop: the sim ticks at a fixed 120 Hz (offline and online); rendering runs
+// up to the configured Max FPS cap (60-240, bounded by display refresh) and
 // interpolates player positions between ticks. Mouse look is applied every
 // frame for the lowest possible input latency.
 import * as THREE from 'three';
@@ -13,10 +13,10 @@ import { BotBrain } from './sim/bot.js';
 import { WEAPONS, NADE_SLOTS, WEAPON_FILTERS, cleanWeaponFilter } from './sim/weapons.js';
 import { runAdmin, MAX_BOTS } from './sim/admin.js';
 import {
-  TICK_DT, STAND_EYE, DUCK_EYE, U, FOOTSTEP_TIME, FOOTSTEP_MIN_SPEED, FFA_KILL_LIMIT, TEAM_KILL_LIMIT,
-  FOOTSTEP_RANGE, ROUND_WIN_LIMIT, GRAVITY, NADE_GRAVITY,
+  TICK_DT, STAND_EYE, DUCK_EYE, U, FOOTSTEP_TIME, FOOTSTEP_MIN_SPEED,
+  FOOTSTEP_RANGE, GRAVITY, NADE_GRAVITY,
   BUY_TIME, SMOKE_HEIGHT,
-  BOT_NAMES,
+  BOT_NAMES, WIN_LIMIT_RANGE, winRuleKind, cleanWinLimit,
 } from './sim/constants.js';
 import { canPlant, canDefuse, hostageInReach, siteAt, bombBeepInterval } from './sim/objective.js';
 import { MAP_LIST, MAP_TYPE_LABEL, MAPS, getMap } from './maps/index.js';
@@ -98,6 +98,8 @@ let teamMsgUntil = 0; // "You joined ..." banner after switching team
 let pendingActions = [];
 let acc = 0;
 let last = performance.now();
+let lastRender = 0;
+let nextRenderAt = 0;
 let killInfo = null;
 let menuAngle = 0;
 let lastCount = null; // countdown number last shown, for its beep
@@ -119,6 +121,32 @@ const stepState = new Map();
 
 // ---------- Setup ----------
 
+const WIN_RULE_META = {
+  ffa: { label: 'Kills to win', setting: 'winFfa' },
+  dm: { label: 'Team kills to win', setting: 'winTeamKills' },
+  rounds: { label: 'Rounds to win', setting: 'winRounds' },
+};
+
+function practiceWinLimit(m = settings.mode, map = getMap(settings.map)) {
+  const meta = WIN_RULE_META[winRuleKind(m, map)];
+  if (!meta) return null;
+  return cleanWinLimit(settings[meta.setting], m, map);
+}
+
+function syncPracticeWinRow() {
+  const map = getMap(settings.map);
+  const kind = winRuleKind(settings.mode, map);
+  const meta = WIN_RULE_META[kind];
+  $('prac-win-wrap').classList.toggle('hidden', !meta);
+  if (!meta) return;
+  const [lo, hi] = WIN_LIMIT_RANGE[kind];
+  const box = $('m-win');
+  $('prac-win-lbl').textContent = meta.label;
+  box.min = String(lo);
+  box.max = String(hi);
+  box.value = String(practiceWinLimit(settings.mode, map));
+}
+
 // Bot count: a number box, 0 to MAX_BOTS. Out of range or junk snaps back.
 const botsBox = $('m-bots');
 botsBox.max = String(MAX_BOTS);
@@ -134,6 +162,22 @@ botsBox.addEventListener('change', () => {
 });
 botsBox.addEventListener('keydown', (e) => { if (e.key === 'Enter') botsBox.blur(); });
 $('m-diff').addEventListener('change', () => { settings.difficulty = $('m-diff').value; onSettingChange('difficulty'); });
+
+// Practice win target (kills or rounds; hidden for Gun Game).
+const winBox = $('m-win');
+winBox.addEventListener('change', () => {
+  const map = getMap(settings.map);
+  const meta = WIN_RULE_META[winRuleKind(settings.mode, map)];
+  if (!meta) return;
+  const v = cleanWinLimit(winBox.value, settings.mode, map);
+  winBox.value = String(v);
+  if (settings[meta.setting] === v) return;
+  settings[meta.setting] = v;
+  saveSettings(settings);
+  renderMapPick();
+  onSettingChange('winLimit');
+});
+winBox.addEventListener('keydown', (e) => { if (e.key === 'Enter') winBox.blur(); });
 
 // Free for all weapon filter: All, Pistol only, ... Grenades only.
 const weaponsBox = $('m-weapons');
@@ -154,6 +198,7 @@ function setupBots(restart = true) {
   view.clearCorpses();
   game.setMode(settings.mode);
   game.setWeaponFilter(settings.weaponFilter);
+  game.setWinLimit(practiceWinLimit(settings.mode, game.map));
   for (let i = 0; i < settings.bots; i++) addBot(game.mode === 'teams' ? (i % 2 ? 'red' : 'blue') : 'ffa');
   if (restart) game.restartMatch();
 }
@@ -181,10 +226,11 @@ function removeBot() {
 function onSettingChange(k) {
   if (k === 'volume') audio.setVolume(settings.volume);
   if (k === 'music') music.set({ level: settings.music });
+  if (k === 'maxFps') nextRenderAt = 0;
   if (k === 'binds') renderControls();
   if (k === 'name' && me) me.name = settings.name;
   if (mode !== 'menu' && !net) {
-    if (k === 'bots' || k === 'mode' || k === 'weaponFilter') setupBots();
+    if (k === 'bots' || k === 'mode' || k === 'weaponFilter' || k === 'winLimit') setupBots();
     if (k === 'difficulty') for (const b of brains.values()) b.setDifficulty(settings.difficulty);
   }
 }
@@ -281,13 +327,15 @@ function renderMapPick() {
   }
   const m = getMap(settings.map);
   updatePreviewMeta('prac', m);
+  syncPracticeWinRow();
   let note;
+  const lim = practiceWinLimit(settings.mode, m);
   const only = settings.weaponFilter !== 'all' ? ` · ${WEAPON_FILTERS[settings.weaponFilter].label}` : '';
   if (settings.mode === 'gungame') note = `<b>${m.name}</b> · Gun Game: every kill gives you the next gun, ${GG_LADDER.length} levels. Win with a knife kill on the last level`;
-  else if (m.type === 'dm') note = settings.mode === 'teams' ? `<b>${m.name}</b> · Teams: first team to ${TEAM_KILL_LIMIT} kills` : `<b>${m.name}</b> · Free for all: first to ${FFA_KILL_LIMIT} kills${only}`;
-  else if (settings.mode !== 'teams') note = `<b>${m.name}</b> · Free for all deathmatch${only}. Pick Teams for ${MAP_TYPE_LABEL[m.type].toLowerCase()}.`;
-  else if (m.type === 'bomb') note = `<b>${m.name}</b> · Rounds: Red plants the bomb at A or B, Blue defends`;
-  else note = `<b>${m.name}</b> · Rounds: Blue rescues the hostages, Red guards them`;
+  else if (m.type === 'dm') note = settings.mode === 'teams' ? `<b>${m.name}</b> · Teams: first team to ${lim} kills` : `<b>${m.name}</b> · Free for all: first to ${lim} kills${only}`;
+  else if (settings.mode !== 'teams') note = `<b>${m.name}</b> · Free for all: first to ${lim} kills${only}. Pick Teams for ${MAP_TYPE_LABEL[m.type].toLowerCase()}.`;
+  else if (m.type === 'bomb') note = `<b>${m.name}</b> · Rounds (first to ${lim}): Red plants the bomb at A or B, Blue defends`;
+  else note = `<b>${m.name}</b> · Rounds (first to ${lim}): Blue rescues the hostages, Red guards them`;
   $('prac-map-note').innerHTML = note;
 }
 renderMapPick();
@@ -419,7 +467,7 @@ function showMenu(status = '') {
 
 // Connect to a specific online room id (used by PLAY ONLINE, Server Browser,
 // Create Server, and ?room= invite links).
-function connectRoom(room, { map = settings.map, weaponFilter = settings.weaponFilter } = {}) {
+function connectRoom(room, { map = settings.map, weaponFilter = settings.weaponFilter, winLimit = null } = {}) {
   startAudio();
   $('servers').classList.add('hidden');
   $('practice').classList.add('hidden');
@@ -441,6 +489,7 @@ function connectRoom(room, { map = settings.map, weaponFilter = settings.weaponF
     name: settings.name,
     map,
     weaponFilter,
+    winLimit,
     onMap: (id) => loadMap(getMap(id).id),
     onWelcome: (p) => {
       me = p;
@@ -486,6 +535,8 @@ let srvListData = [];
 let srvLoaded = false;
 const regionPings = {}; // regionId -> ms | null
 let srvPollTimer = null;
+let csWinRule = null;
+const csWinValues = { ffa: settings.winFfa, dm: settings.winTeamKills, rounds: settings.winRounds };
 
 function pingClass(ms) {
   if (ms == null) return 'muted';
@@ -495,9 +546,30 @@ function pingText(ms) {
   return ms == null ? '…' : `${ms} ms`;
 }
 
+function syncCreateWinRow() {
+  const m = $('cs-mode').value;
+  const map = getMap($('cs-map').value);
+  const kind = winRuleKind(m, map);
+  const meta = WIN_RULE_META[kind];
+  $('cs-win-wrap').classList.toggle('hidden', !meta);
+  if (!meta) { csWinRule = null; return; }
+  const [lo, hi] = WIN_LIMIT_RANGE[kind];
+  const box = $('cs-win');
+  $('cs-win-lbl').textContent = meta.label;
+  box.min = String(lo);
+  box.max = String(hi);
+  if (csWinRule !== kind) {
+    csWinRule = kind;
+    box.value = String(cleanWinLimit(csWinValues[kind], m, map));
+  } else {
+    box.value = String(cleanWinLimit(box.value, m, map));
+  }
+}
+
 function syncCreateMapPreview() {
   const m = getMap($('cs-map').value);
   updatePreviewMeta('cs', m);
+  syncCreateWinRow();
   if (mode === 'menu' && !net && !$('servers').classList.contains('hidden') && srvTab === 'create') {
     loadMap(m.id);
   }
@@ -576,16 +648,21 @@ function renderServerList() {
   empty.classList.add('hidden');
   tbody.innerHTML = rows.map((s) => {
     const reg = REGION_MAP[s.region]?.label ?? s.region;
-    const mapName = getMap(s.map)?.name ?? s.map;
+    const mapObj = getMap(s.map);
+    const mapName = mapObj?.name ?? s.map;
     const ms = regionPings[s.region];
     const full = s.humans >= (s.maxHumans ?? 10);
     const live = s.humans > 0;
     const wf = s.mode === 'ffa' && s.weapons && s.weapons !== 'all' && WEAPON_FILTERS[s.weapons]
       ? `<span class="srv-badge filter">${escapeHtml(WEAPON_FILTERS[s.weapons].label)}</span>`
       : '';
+    const wkind = winRuleKind(s.mode, mapObj);
+    const wbadge = WIN_RULE_META[wkind] && s.winLimit
+      ? `<span class="srv-badge filter">${s.winLimit}${wkind === 'rounds' ? 'R' : 'K'}</span>`
+      : '';
     const botsTag = s.bots > 0 ? ` <small>+${s.bots}b</small>` : '';
     return `<tr class="srv-row${live ? ' srv-live' : ''}" data-room="${escapeHtml(s.id)}">
-      <td><div class="srv-name"><span>${escapeHtml(s.name)}</span>${wf}</div></td>
+      <td><div class="srv-name"><span>${escapeHtml(s.name)}</span>${wf}${wbadge}</div></td>
       <td>${MODE_LABELS[s.mode] ?? s.mode}</td>
       <td>${escapeHtml(mapName)}</td>
       <td>${escapeHtml(reg)}</td>
@@ -673,9 +750,19 @@ $('cs-weapons').value = settings.weaponFilter;
 $('cs-mode').value = settings.mode;
 function syncCreateWeaponsRow() {
   $('cs-weapons-wrap').classList.toggle('hidden', $('cs-mode').value !== 'ffa');
+  syncCreateWinRow();
 }
 syncCreateWeaponsRow();
 $('cs-mode').addEventListener('change', syncCreateWeaponsRow);
+$('cs-win').addEventListener('change', () => {
+  const m = $('cs-mode').value;
+  const map = getMap($('cs-map').value);
+  const kind = winRuleKind(m, map);
+  if (!WIN_RULE_META[kind]) return;
+  const v = cleanWinLimit($('cs-win').value, m, map);
+  $('cs-win').value = String(v);
+  csWinValues[kind] = v;
+});
 
 $('close-servers').addEventListener('click', closeServerBrowser);
 $('tab-browse').addEventListener('click', () => setSrvTab('browse'));
@@ -736,13 +823,18 @@ $('srv-create').addEventListener('submit', async (e) => {
   btn.disabled = true;
   st.textContent = 'Creating server…';
   st.classList.remove('hidden');
+  const modeVal = $('cs-mode').value;
+  const mapVal = $('cs-map').value;
+  const mapObj = getMap(mapVal);
+  const winLimit = cleanWinLimit($('cs-win').value, modeVal, mapObj);
   const res = await createServer({
     name: $('cs-name').value.trim() || `${settings.name}'s Server`,
     region: srvCreateRegion,
-    mode: $('cs-mode').value,
-    map: $('cs-map').value,
+    mode: modeVal,
+    map: mapVal,
     weapons: $('cs-weapons').value,
     bots: Math.max(0, Math.min(16, Math.round(+$('cs-bots').value) || 0)),
+    winLimit,
     unlisted: $('cs-unlisted').checked,
   });
   btn.disabled = false;
@@ -752,7 +844,7 @@ $('srv-create').addEventListener('submit', async (e) => {
   }
   st.classList.add('hidden');
   closeServerBrowser();
-  connectRoom(res.server.id, { map: res.server.map, weaponFilter: res.server.weapons });
+  connectRoom(res.server.id, { map: res.server.map, weaponFilter: res.server.weapons, winLimit: res.server.winLimit });
 });
 
 $('play').addEventListener('click', openPractice);
@@ -1975,7 +2067,7 @@ function objectivePrompt() {
 // What wins the match, under the top bar.
 function goalText() {
   if (game.objective) {
-    const n = `ROUND ${game.round.n} · FIRST TO ${ROUND_WIN_LIMIT} ROUNDS`;
+    const n = `ROUND ${game.round.n} · FIRST TO ${game.roundLimit()} ROUNDS`;
     if (game.objective === 'bomb') {
       const b = game.bomb;
       if (b.state === 'planted') return me.team === 'blue' ? `${n} · DEFUSE THE BOMB AT ${b.site}` : `${n} · GUARD THE BOMB AT ${b.site}`;
@@ -1984,7 +2076,7 @@ function goalText() {
     const left = game.hostages.filter((h) => h.state !== 'rescued' && h.state !== 'dead').length;
     return me.team === 'blue' ? `${n} · RESCUE THE HOSTAGES (${left} LEFT)` : `${n} · GUARD THE HOSTAGES (${left} LEFT)`;
   }
-  if (game.mode === 'teams') return `FIRST TEAM TO ${TEAM_KILL_LIMIT} KILLS`;
+  if (game.mode === 'teams') return `FIRST TEAM TO ${game.killLimit()} KILLS`;
   if (game.mode === 'gungame') {
     let lead = null;
     for (const p of game.players) if (!lead || ggRank(p, lead) < 0) lead = p;
@@ -1997,7 +2089,7 @@ function goalText() {
   let lead = null;
   for (const p of game.players) if (!lead || p.kills > lead.kills) lead = p;
   const leader = lead && lead.kills > 0 ? ` · LEADER ${lead === me ? 'YOU' : lead.name.toUpperCase()} ${lead.kills}` : '';
-  return `FIRST TO ${FFA_KILL_LIMIT} KILLS${leader}`;
+  return `FIRST TO ${game.killLimit()} KILLS${leader}`;
 }
 
 // Big text in the middle: the winner, the start countdown, or how you died.
@@ -2078,7 +2170,7 @@ function gunTime() {
   return net?.ready ? net.predTime : game.time;
 }
 
-// Online: same 128 Hz cmd cadence as practice, but the cmds go to the server
+// Online: same 120 Hz cmd cadence as practice, but the cmds go to the server
 // and only our own movement is predicted locally. The server keeps running
 // while we're paused, so we keep sending (empty) cmds.
 function netFrame(dt) {
@@ -2120,7 +2212,7 @@ function smokeInside(c) {
   return k;
 }
 
-// Online: grenades arrive with each snapshot (32 Hz); in between, fly them
+// Online: grenades arrive with each snapshot (30 Hz); in between, fly them
 // on so they move smoothly. The next snapshot corrects any drift.
 function stepNades(dt) {
   const g = GRAVITY * NADE_GRAVITY;
@@ -2157,6 +2249,21 @@ function matchOverToMenu() {
   showMenu(status);
 }
 
+// Enforce the Max FPS cap (60..240) without throttling the 120 Hz simulation.
+// Returns the elapsed render dt in seconds when a frame is due, or 0 to skip.
+function takeRenderDt(now, dt) {
+  const maxFps = settings.maxFps || 240;
+  const frameMs = 1000 / maxFps;
+  const grace = Math.min(1.5, frameMs * 0.2);
+  if (lastRender !== 0 && now + grace < nextRenderAt) return 0;
+  const rdt = lastRender === 0 ? dt : Math.min(0.1, (now - lastRender) / 1000);
+  lastRender = now;
+  nextRenderAt = nextRenderAt === 0 || now - nextRenderAt > frameMs
+    ? now + frameMs
+    : nextRenderAt + frameMs;
+  return rdt;
+}
+
 function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
@@ -2168,9 +2275,12 @@ function frame(now) {
       pickRandomMenuMap();
       menuRotateAt = now + MENU_MAP_ROTATE_MS;
     }
-    orbitMenuCamera(dt);
-    view.render();
-    if (preview) blitOrbitPreview(preview);
+    const rdt = takeRenderDt(now, dt);
+    if (rdt > 0) {
+      orbitMenuCamera(rdt);
+      view.render();
+      if (preview) blitOrbitPreview(preview);
+    }
     requestAnimationFrame(frame);
     return;
   }
@@ -2196,12 +2306,15 @@ function frame(now) {
     }
   }
   matchOverToMenu();
-  if (mode === 'menu' && !net) {
-    orbitMenuCamera(dt);
-    view.render();
-  } else {
-    updateView(dt, Math.min(1, acc / TICK_DT));
-    view.render();
+  const rdt = takeRenderDt(now, dt);
+  if (rdt > 0) {
+    if (mode === 'menu' && !net) {
+      orbitMenuCamera(rdt);
+      view.render();
+    } else {
+      updateView(rdt, Math.min(1, acc / TICK_DT));
+      view.render();
+    }
   }
   requestAnimationFrame(frame);
 }

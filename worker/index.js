@@ -7,6 +7,7 @@ import {
 } from '../src/net/protocol.js';
 import { MAPS, DEFAULT_MAP } from '../src/maps/index.js';
 import { cleanWeaponFilter } from '../src/sim/weapons.js';
+import { cleanWinLimit } from '../src/sim/constants.js';
 
 const ROOM_ID = /^[a-z0-9-]{1,32}$/;
 const LOBBY_ROOM = '__lobby__';
@@ -85,6 +86,7 @@ export default {
           mode: info.mode || entry.mode,
           map: info.map || entry.map,
           weapons: info.weapons || entry.weapons || 'all',
+          winLimit: info.winLimit ?? entry.winLimit ?? null,
           humans,
           bots: info.bots ?? entry.bots ?? 0,
           maxHumans: info.maxHumans ?? MAX_HUMANS,
@@ -106,11 +108,12 @@ export default {
       const mode = ['ffa', 'teams', 'gungame'].includes(body.mode) ? body.mode : 'ffa';
       const map = cleanMap(body.map, MAPS) ?? DEFAULT_MAP;
       const weapons = mode === 'ffa' ? cleanWeaponFilter(body.weapons) : 'all';
+      const winLimit = mode === 'gungame' ? null : cleanWinLimit(body.winLimit, mode, MAPS[map]);
       const name = cleanServerName(body.name);
       const bots = Math.max(0, Math.min(16, Math.round(+body.bots) || 0));
       const unlisted = !!body.unlisted;
       const id = makeCustomRoomId(region, mode, crypto.randomUUID().slice(0, 8));
-      const info = await roomStub(env, id).configure({ id, name, region, mode, map, weapons, bots, unlisted });
+      const info = await roomStub(env, id).configure({ id, name, region, mode, map, weapons, bots, winLimit, unlisted });
       const server = {
         id,
         name,
@@ -118,6 +121,7 @@ export default {
         mode,
         map: info?.map ?? map,
         weapons: info?.weapons ?? weapons,
+        winLimit: info?.winLimit ?? winLimit,
         humans: 0,
         bots,
         maxHumans: MAX_HUMANS,

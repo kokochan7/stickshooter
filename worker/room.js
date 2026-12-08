@@ -1,5 +1,5 @@
 // One Durable Object per room. It runs the same src/sim Game the browser runs
-// offline, at the same fixed 128 Hz, and is the authority on every hit.
+// offline, at the same fixed 120 Hz, and is the authority on every hit.
 //
 // Each tick it consumes one cmd per human (Quake/CS style cmd queue), lets
 // server-side bots think, ticks the Game, and every SNAP_EVERY ticks sends each
@@ -9,7 +9,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { Game } from '../src/sim/game.js';
 import { BotBrain } from '../src/sim/bot.js';
 import { runAdmin, MAX_BOTS } from '../src/sim/admin.js';
-import { TICK_DT, TICK_RATE, BOT_NAMES } from '../src/sim/constants.js';
+import { TICK_DT, TICK_RATE, BOT_NAMES, cleanWinLimit } from '../src/sim/constants.js';
 import { MAPS, getMap, DEFAULT_MAP } from '../src/maps/index.js';
 import {
   PROTOCOL_VERSION, SNAP_EVERY, MAX_HUMANS, BOT_FILL,
@@ -20,7 +20,7 @@ import { createClientState, enqueueCmds, nextStepsForClient, LagHistory } from '
 
 // Wrong admin passwords a connection may try before it's ignored.
 const MAX_ADMIN_FAILS = 5;
-const LOOP_MS = 1000 / 64;
+const LOOP_MS = 1000 / 60;
 const LOBBY_ROOM = '__lobby__';
 const MAX_CUSTOM_SERVERS = 50;
 const EMPTY_TTL_MS = 20_000; // grace period for creator to connect before auto-closing
@@ -53,6 +53,7 @@ export class GameRoom extends DurableObject {
         if (saved.map && MAPS[saved.map] && saved.map !== this.game.map.id) this.game.setMap(MAPS[saved.map]);
         if (saved.mode && saved.mode !== this.game.mode) this.game.setMode(saved.mode);
         if (saved.weapons) this.game.setWeaponFilter(saved.weapons);
+        if (saved.winLimit != null) this.game.setWinLimit(saved.winLimit);
         if (Number.isInteger(saved.bots) && saved.bots > 0) this.botTarget = saved.bots;
       }
     }
@@ -88,11 +89,12 @@ export class GameRoom extends DurableObject {
   }
 
   // RPC: configure a newly created custom server before the creator joins.
-  async configure({ id, name, region, mode, map, weapons, bots = 0, unlisted = false }) {
+  async configure({ id, name, region, mode, map, weapons, bots = 0, winLimit = null, unlisted = false }) {
     const cleanM = cleanMap(map, MAPS) ?? DEFAULT_MAP;
     const cleanMode = ['ffa', 'teams', 'gungame'].includes(mode) ? mode : 'ffa';
     const cleanReg = cleanRegion(region);
     const cleanBots = Math.max(0, Math.min(16, Math.round(+bots) || 0));
+    const cleanWin = cleanMode === 'gungame' ? null : cleanWinLimit(winLimit, cleanMode, MAPS[cleanM]);
     this.meta = {
       id,
       name: cleanServerName(name),
@@ -101,6 +103,7 @@ export class GameRoom extends DurableObject {
       map: cleanM,
       weapons: weapons ?? 'all',
       bots: cleanBots,
+      winLimit: cleanWin,
       unlisted: !!unlisted,
       custom: true,
       closed: false,
@@ -111,6 +114,7 @@ export class GameRoom extends DurableObject {
     this.game.setMap(MAPS[cleanM]);
     this.game.setMode(cleanMode);
     this.game.setWeaponFilter(this.meta.weapons);
+    this.game.setWinLimit(cleanWin);
     this.botTarget = cleanBots > 0 ? cleanBots : null;
     await this.ctx.storage.put('meta', this.meta);
     // If no real player joins within EMPTY_TTL_MS, automatically shut down.
@@ -146,6 +150,7 @@ export class GameRoom extends DurableObject {
   humanCount() { return this.humans(); }
   async roomInfo() {
     await this.ensureMeta();
+    const winLimit = this.game.mode === 'gungame' ? null : (this.game.objective ? this.game.roundLimit() : this.game.killLimit());
     return {
       id: this.meta?.id ?? null,
       name: this.meta?.name ?? null,
@@ -153,6 +158,7 @@ export class GameRoom extends DurableObject {
       mode: this.game.mode,
       map: this.game.map.id,
       weapons: this.game.weaponFilter,
+      winLimit,
       humans: this.humans(),
       bots: this.brains.size,
       maxHumans: MAX_HUMANS,
@@ -211,6 +217,7 @@ export class GameRoom extends DurableObject {
       this.ctx.waitUntil(lobby.registryRemove(this.meta.id).catch(() => {}));
       return;
     }
+    const winLimit = this.game.mode === 'gungame' ? null : (this.game.objective ? this.game.roundLimit() : this.game.killLimit());
     this.ctx.waitUntil(lobby.registryUpsert({
       id: this.meta.id,
       name: this.meta.name,
@@ -218,6 +225,7 @@ export class GameRoom extends DurableObject {
       mode: this.game.mode,
       map: this.game.map.id,
       weapons: this.game.weaponFilter,
+      winLimit,
       humans,
       bots: this.brains.size,
       maxHumans: MAX_HUMANS,
@@ -267,6 +275,7 @@ export class GameRoom extends DurableObject {
         if (first && map && map !== this.game.map.id) this.game.setMap(MAPS[map]);
         if (mode && first && this.game.mode !== mode) this.game.setMode(mode);
         if (first) this.game.setWeaponFilter(msg.weapons);
+        if (first && msg.winLimit != null) this.game.setWinLimit(msg.winLimit);
       } else if (first && this.meta.bots > 0) {
         this.botTarget = this.meta.bots;
       }
@@ -279,10 +288,11 @@ export class GameRoom extends DurableObject {
       // else joins the one in progress. Either way there's a short countdown.
       if (first) this.game.restartMatch();
       else this.game.join(p);
+      const winLimit = this.game.mode === 'gungame' ? null : (this.game.objective ? this.game.roundLimit() : this.game.killLimit());
       ws.send(JSON.stringify({
         t: 'welcome', v: PROTOCOL_VERSION, id: p.id,
         room, roomName: this.meta?.name ?? null, region: this.meta?.region ?? roomRegion(room),
-        mode: this.game.mode, map: this.game.map.id, weapons: this.game.weaponFilter, time: this.game.time,
+        mode: this.game.mode, map: this.game.map.id, weapons: this.game.weaponFilter, winLimit, time: this.game.time,
         tickRate: TICK_RATE, snapEvery: SNAP_EVERY,
       }));
       this.start();
@@ -381,7 +391,7 @@ export class GameRoom extends DurableObject {
     if (this.loop) return;
     this.last = Date.now();
     this.acc = 0;
-    // Workers timers are coarse, so each wakeup runs however many 128 Hz ticks
+    // Workers timers are coarse, so each wakeup runs however many 120 Hz ticks
     // are due. The interval also keeps the object awake while people play.
     this.loop = setInterval(() => this.step(), LOOP_MS);
   }

@@ -6,6 +6,7 @@ import { DEFAULT_BINDS, BIND_LABELS, keyName } from './input.js';
 import { MAX_BOTS } from '../sim/admin.js';
 import { GG_LADDER, ggRank } from '../sim/gungame.js';
 import { DEFAULT_REGION, REGION_MAP, cleanRegion } from '../net/protocol.js';
+import { FFA_KILL_LIMIT, TEAM_KILL_LIMIT, ROUND_WIN_LIMIT, WIN_LIMIT_RANGE } from '../sim/constants.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -24,6 +25,7 @@ export const DEFAULT_SETTINGS = {
   chOutline: true,
   chDynamic: false,
   antialias: true,
+  maxFps: 240,
   showFps: true,
   bots: 0,
   difficulty: 'normal',
@@ -31,6 +33,9 @@ export const DEFAULT_SETTINGS = {
   mode: 'ffa', // 'ffa', 'teams' or 'gungame', for practice and online
   map: 'yard', // see src/maps/index.js
   weaponFilter: 'all', // free for all weapon filter, see WEAPON_FILTERS
+  winFfa: FFA_KILL_LIMIT,
+  winTeamKills: TEAM_KILL_LIMIT,
+  winRounds: ROUND_WIN_LIMIT,
   region: DEFAULT_REGION, // preferred online region ('enam', 'wnam', 'weur', 'apac')
   version: 8,
 };
@@ -43,6 +48,8 @@ export const SENS_RANGE = [0.5, 10];
 // The camera's vertical FOV is 60..80; the slider shows it as 90..110.
 export const FOV_RANGE = [60, 80];
 export const FOV_SHOWN_OFFSET = 30;
+// Frame-rate cap slider range (up to what the display refresh permits).
+export const FPS_RANGE = [60, 240];
 
 const KEY = 'stickshooter.settings.v1';
 export function loadSettings() {
@@ -69,6 +76,7 @@ export function loadSettings() {
     const s = { ...DEFAULT_SETTINGS, ...saved, version: DEFAULT_SETTINGS.version };
     s.sensitivity = clamp(+s.sensitivity || DEFAULT_SETTINGS.sensitivity, ...SENS_RANGE);
     s.fov = clamp(+s.fov || DEFAULT_SETTINGS.fov, ...FOV_RANGE);
+    s.maxFps = clamp(Math.round(+s.maxFps) || DEFAULT_SETTINGS.maxFps, ...FPS_RANGE);
     s.touchSens = clamp(+s.touchSens || DEFAULT_SETTINGS.touchSens, 0.3, 3);
     s.binds = { ...DEFAULT_BINDS, ...(saved.binds ?? {}) };
     delete s.binds.thirdPerson; // third person was removed
@@ -86,6 +94,9 @@ export function loadSettings() {
     s.bots = clamp(Math.round(+s.bots) || 0, 0, MAX_BOTS);
     if (!['ffa', 'teams', 'gungame'].includes(s.mode)) s.mode = 'ffa';
     if (typeof s.map !== 'string') s.map = DEFAULT_SETTINGS.map; // unknown ids fall back in getMap
+    s.winFfa = clamp(Math.round(+s.winFfa) || DEFAULT_SETTINGS.winFfa, ...WIN_LIMIT_RANGE.ffa);
+    s.winTeamKills = clamp(Math.round(+s.winTeamKills) || DEFAULT_SETTINGS.winTeamKills, ...WIN_LIMIT_RANGE.dm);
+    s.winRounds = clamp(Math.round(+s.winRounds) || DEFAULT_SETTINGS.winRounds, ...WIN_LIMIT_RANGE.rounds);
     s.region = cleanRegion(s.region);
     return s;
   } catch {
@@ -817,6 +828,7 @@ export class SettingsPanel {
         ['name', 'Name', 'text'],
         ['sensitivity', 'Sensitivity', 'range', ...SENS_RANGE, 0.05],
         ['fov', 'Field of view', 'range', ...FOV_RANGE, 1, FOV_SHOWN_OFFSET],
+        ['maxFps', 'Max FPS', 'range', ...FPS_RANGE, 1],
         ['volume', 'Volume', 'range', 0, 1, 0.05],
         ['music', 'Menu music', 'range', 0, 1, 0.05],
         ['touchSens', 'Touch look speed', 'range', 0.3, 3, 0.05],

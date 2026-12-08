@@ -385,7 +385,7 @@ export class GameView {
         v = { man, shadow, x: h.pos[0], y: h.pos[1], z: h.pos[2] };
         this.hostageViews.set(h.id, v);
       }
-      // Smooth toward the sim position (it moves at 128 Hz locally, 32 Hz online).
+      // Smooth toward the sim position (it moves at 120 Hz locally, 30 Hz online).
       const k = Math.min(1, dt * 18);
       v.x += (h.pos[0] - v.x) * k; v.y += (h.pos[1] - v.y) * k; v.z += (h.pos[2] - v.z) * k;
       if (Math.hypot(h.pos[0] - v.x, h.pos[2] - v.z) > 3) { v.x = h.pos[0]; v.y = h.pos[1]; v.z = h.pos[2]; }

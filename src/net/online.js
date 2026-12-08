@@ -1,6 +1,6 @@
 // Browser side of online play. The local Game becomes a mirror of the room's
 // Durable Object:
-// - our own player is predicted: every 128 Hz tick we run Game.moveStep with
+// - our own player is predicted: every 120 Hz tick we run Game.moveStep with
 //   the cmd we just sent, and when a snapshot arrives we take the server's
 //   state and replay the cmds it hasn't consumed yet;
 // - everyone else is drawn INTERP_DELAY in the past, interpolated between
@@ -97,7 +97,7 @@ function lerpAngle(a, b, t) {
 export class OnlineSession {
   // onMap(mapId) runs before onWelcome when the room plays another map.
   // onAdmin({ ok, lines, auth }) gets admin console replies.
-  constructor(game, { url, name, map, weaponFilter = 'all', onWelcome, onClose, onRemove, onMap, onAdmin }) {
+  constructor(game, { url, name, map, weaponFilter = 'all', winLimit = null, onWelcome, onClose, onRemove, onMap, onAdmin }) {
     this.game = game;
     this.onMap = onMap;
     this.onAdmin = onAdmin;
@@ -130,7 +130,7 @@ export class OnlineSession {
     this.posError = [0, 0, 0];
 
     this.ws = new WebSocket(url);
-    this.ws.onopen = () => this.send({ t: 'hello', v: PROTOCOL_VERSION, name, map, weapons: weaponFilter });
+    this.ws.onopen = () => this.send({ t: 'hello', v: PROTOCOL_VERSION, name, map, weapons: weaponFilter, winLimit });
     this.ws.onmessage = (e) => this.receive(JSON.parse(e.data));
     this.ws.onclose = (e) => this.finish(e.reason || (this.myId ? 'Disconnected' : 'Could not reach the server'));
     this.pinger = setInterval(() => this.send({ t: 'ping', c: performance.now() }), PING_EVERY);
@@ -174,6 +174,7 @@ export class OnlineSession {
         this.onMap?.(msg.map);
         this.game.setMode(msg.mode ?? 'ffa');
         this.game.setWeaponFilter(msg.weapons ?? 'all');
+        this.game.setWinLimit(msg.winLimit ?? null);
         this.syncClock(msg.time);
         break;
       case 'snap':
@@ -369,7 +370,7 @@ export class OnlineSession {
     }
   }
 
-  // One 128 Hz client tick: predict ourselves and queue the cmd for the server.
+  // One 120 Hz client tick: predict ourselves and queue the cmd for the server.
   tick(cmd) {
     const me = this.me;
     if (!me) return;

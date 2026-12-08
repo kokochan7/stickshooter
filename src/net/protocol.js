@@ -26,10 +26,10 @@
 //   { t: 'map', map }  an admin changed the map (the match restarts on it)
 //   (an outdated client is closed with code 4002 and a "refresh" reason)
 
-export const GAME_VERSION = '2.5';
-export const PROTOCOL_VERSION = 25; // 25: M4A1 silencer (silencing, silenceEnd, other.silenced) (24: high-latency/jitter netcode fixes) (23: Depot removed, wider rivers on Frost, Canal and Dunes) (22: hostages can be shot) (21: map props resized into real cover) (20: free for all weapon filter) (19: Gun Game mode)
-export const SNAP_EVERY = 4; // ticks per snapshot: 128 Hz sim -> 32 Hz snapshots
-export const SEND_EVERY = 2; // client sends a cmd batch every 2 ticks (64 Hz)
+export const GAME_VERSION = '2.6';
+export const PROTOCOL_VERSION = 26; // 26: 120 Hz tick rate + customizable winLimit (25: M4A1 silencer) (24: high-latency/jitter netcode fixes) (23: Depot removed) (22: shootable hostages)
+export const SNAP_EVERY = 4; // ticks per snapshot: 120 Hz sim -> 30 Hz snapshots
+export const SEND_EVERY = 2; // client sends a cmd batch every 2 ticks (60 Hz)
 export const INTERP_DELAY = 0.1; // baseline: remote players are drawn 100 ms in the past
 export const MAX_INTERP_DELAY = 0.25; // adaptive ceiling under heavy jitter / TCP stalls
 export const MAX_LAG_COMP = 0.5; // the server rewinds at most 500 ms (CS 1.6 sv_maxunlag)
