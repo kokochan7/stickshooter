@@ -23,7 +23,7 @@ const MAX_ADMIN_FAILS = 5;
 const LOOP_MS = 1000 / 64;
 const LOBBY_ROOM = '__lobby__';
 const MAX_CUSTOM_SERVERS = 50;
-const EMPTY_TTL_MS = 180_000; // keep freshly created empty custom servers listed for 3 min
+const EMPTY_TTL_MS = 20_000; // grace period for creator to connect before auto-closing
 const STALE_TTL_MS = 900_000; // hard stale expiry (15 min)
 
 export class GameRoom extends DurableObject {
@@ -49,7 +49,7 @@ export class GameRoom extends DurableObject {
     const saved = await this.ctx.storage.get('meta').catch(() => null);
     if (saved) {
       this.meta = saved;
-      if (!this.humans()) {
+      if (!saved.closed && !this.humans()) {
         if (saved.map && MAPS[saved.map] && saved.map !== this.game.map.id) this.game.setMap(MAPS[saved.map]);
         if (saved.mode && saved.mode !== this.game.mode) this.game.setMode(saved.mode);
         if (saved.weapons) this.game.setWeaponFilter(saved.weapons);
@@ -68,11 +68,13 @@ export class GameRoom extends DurableObject {
     // The socket remembers it in case the object hibernates before hello.
     const room = decodeURIComponent(new URL(request.url).pathname.split('/').pop() ?? '').toLowerCase();
     const mode = this.meta?.mode ?? roomMode(room);
-    if (!this.humans() && this.game.mode !== mode) this.game.setMode(mode);
+    if (!this.meta?.closed && !this.humans() && this.game.mode !== mode) this.game.setMode(mode);
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
     server.serializeAttachment({ mode, room });
-    if (this.humans() >= MAX_HUMANS) {
+    if (this.meta?.closed) {
+      server.close(4003, 'This server has closed.');
+    } else if (this.humans() >= MAX_HUMANS) {
       server.send(JSON.stringify({ t: 'full' }));
       server.close(4001, 'Room is full');
     } else {
@@ -101,6 +103,7 @@ export class GameRoom extends DurableObject {
       bots: cleanBots,
       unlisted: !!unlisted,
       custom: true,
+      closed: false,
       createdAt: Date.now(),
     };
     this.metaLoaded = true;
@@ -110,7 +113,33 @@ export class GameRoom extends DurableObject {
     this.game.setWeaponFilter(this.meta.weapons);
     this.botTarget = cleanBots > 0 ? cleanBots : null;
     await this.ctx.storage.put('meta', this.meta);
+    // If no real player joins within EMPTY_TTL_MS, automatically shut down.
+    await this.ctx.storage.setAlarm(Date.now() + EMPTY_TTL_MS).catch(() => {});
     return this.roomInfo();
+  }
+
+  // Auto-shutdown alarm: closes a custom server if no real players ever joined.
+  async alarm() {
+    await this.ensureMeta();
+    if (this.meta?.custom && !this.meta.closed && !this.humans()) {
+      await this.shutdown();
+    }
+  }
+
+  // Permanently shut down an empty custom server and unlist it from the browser.
+  async shutdown() {
+    this.stop();
+    this.botTarget = null;
+    this.fillBots();
+    const id = this.meta?.id;
+    this.meta = { id, custom: true, closed: true };
+    this.metaLoaded = true;
+    await this.ctx.storage.put('meta', this.meta).catch(() => {});
+    await this.ctx.storage.deleteAlarm().catch(() => {});
+    if (id && this.env?.ROOMS) {
+      const lobby = this.env.ROOMS.get(this.env.ROOMS.idFromName(LOBBY_ROOM));
+      await lobby.registryRemove(id).catch(() => {});
+    }
   }
 
   // RPC for GET /api/rooms and GET /api/servers.
@@ -129,6 +158,8 @@ export class GameRoom extends DurableObject {
       maxHumans: MAX_HUMANS,
       custom: !!this.meta?.custom,
       unlisted: !!this.meta?.unlisted,
+      closed: !!this.meta?.closed,
+      createdAt: this.meta?.createdAt ?? 0,
     };
   }
 
@@ -176,7 +207,7 @@ export class GameRoom extends DurableObject {
     if (!this.meta?.custom || this.meta.unlisted || !this.env?.ROOMS) return;
     const lobby = this.env.ROOMS.get(this.env.ROOMS.idFromName(LOBBY_ROOM));
     const humans = this.humans();
-    if (humans === 0 && this.hadHumans) {
+    if (this.meta.closed || (humans === 0 && this.hadHumans)) {
       this.ctx.waitUntil(lobby.registryRemove(this.meta.id).catch(() => {}));
       return;
     }
@@ -192,6 +223,7 @@ export class GameRoom extends DurableObject {
       maxHumans: MAX_HUMANS,
       custom: true,
       official: false,
+      createdAt: this.meta.createdAt ?? Date.now(),
     }).catch(() => {}));
   }
 
@@ -219,11 +251,16 @@ export class GameRoom extends DurableObject {
         return;
       }
       await this.ensureMeta();
+      if (this.meta?.closed) {
+        ws.close(4003, 'This server has closed.');
+        this.clients.delete(ws);
+        return;
+      }
       const att = ws.deserializeAttachment() ?? {};
       const room = this.meta?.id ?? att.room ?? 'public';
       const mode = this.meta?.mode ?? att.mode;
       const first = !this.humans();
-      // In official public rooms, the first person into an empty room picks the
+      // In public rooms, the first person into an empty room picks the
       // map and weapon filter; custom servers keep their configured settings.
       if (!this.meta?.custom) {
         const map = cleanMap(msg.map, MAPS);
@@ -236,6 +273,7 @@ export class GameRoom extends DurableObject {
       const p = this.game.addPlayer({ name: cleanName(msg.name) });
       c.player = p;
       this.hadHumans = true;
+      this.ctx.waitUntil(this.ctx.storage.deleteAlarm().catch(() => {}));
       this.fillBots();
       // The first person into an empty room starts a fresh match; anyone
       // else joins the one in progress. Either way there's a short countdown.
@@ -309,8 +347,14 @@ export class GameRoom extends DurableObject {
     this.clients.delete(ws);
     if (c?.player) this.game.removePlayer(c.player.id);
     this.fillBots();
+    if (!this.humans()) {
+      this.stop();
+      if (this.meta?.custom && !this.meta.closed) {
+        this.ctx.waitUntil(this.shutdown());
+        return;
+      }
+    }
     this.syncRegistry();
-    if (!this.humans()) this.stop();
   }
 
   // Keep the room at BOT_FILL players (bots leave as humans join), or at the

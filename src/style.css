@@ -591,6 +591,12 @@ body:not(.touch) #bomb-tag { display: none; }
 /* Pause menu online server info */
 .pause-room { margin: -4px 0 10px; padding: 8px 10px; border-radius: 10px; background: rgba(255,255,255,.06); border: 1px solid var(--line); font-size: 12px; font-weight: 700; color: var(--muted); }
 .pause-room b { display: block; color: var(--text); font-size: 13.5px; margin-bottom: 2px; }
+.srv-empty .btn { width: auto; display: inline-block; margin: 12px auto 0; padding: 10px 20px; font-size: 13px; }
+.app-version {
+  position: fixed; left: 50%; bottom: max(10px, env(safe-area-inset-bottom)); transform: translateX(-50%);
+  font: 700 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 1px;
+  color: rgba(255, 255, 255, .55); text-shadow: 0 1px 4px rgba(0, 0, 0, .75); pointer-events: none;
+}
 
 @media (max-width: 640px) {
   .servers-card { padding: 16px; }

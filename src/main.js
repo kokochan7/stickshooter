@@ -28,11 +28,12 @@ import { MenuMusic } from './client/music.js';
 import { TouchControls, isTouchDevice } from './client/touch.js';
 import { Spectator, SPEC_LABELS, worldBounds } from './client/spectator.js';
 import { Hud, BuyMenu, SettingsPanel, loadSettings, saveSettings, renderGunIcons } from './client/hud.js';
-import { OnlineSession, roomUrl, fetchRoomCounts, fetchServers, createServer, pingRegion } from './net/online.js';
-import { REGIONS, REGION_MAP, publicRoomId, pickRoom, roomMode, roomRegion, cleanRegion } from './net/protocol.js';
+import { OnlineSession, roomUrl, fetchServers, createServer, pingRegion } from './net/online.js';
+import { GAME_VERSION, REGIONS, REGION_MAP, roomMode, roomRegion, cleanRegion } from './net/protocol.js';
 
 const $ = (id) => document.getElementById(id);
 const DEG = Math.PI / 180;
+$('app-version').textContent = `v${GAME_VERSION}`;
 
 const settings = loadSettings();
 const canvas = $('game');
@@ -267,27 +268,24 @@ for (const b of document.querySelectorAll('.mode-btn')) {
   });
 }
 
-// Live player counts on the mode buttons, so it's obvious where people are.
-let roomCounts = null;
-let roomMaps = {};
+// Live player counts on the mode buttons across active player-created servers.
+let modeCounts = null;
 function renderRoomCounts() {
-  const reg = cleanRegion(settings.region);
   for (const b of document.querySelectorAll('.mode-btn')) {
-    const room = publicRoomId(b.dataset.mode, reg);
-    const n = roomCounts?.[room];
+    const n = modeCounts?.[b.dataset.mode];
     let el = b.querySelector('.online-count');
     if (!el) b.append((el = Object.assign(document.createElement('span'), { className: 'online-count' })));
-    // Busy rooms say which map they're on (you'll join that map).
-    const map = n > 0 && roomMaps[room] ? ` · ${getMap(roomMaps[room]).name}` : '';
-    el.textContent = n == null ? '' : `${n} online${map}`;
+    el.textContent = n == null ? '' : `${n} online`;
     el.classList.toggle('live', n > 0);
   }
 }
 async function refreshRoomCounts() {
   if (net || $('menu').classList.contains('hidden') || document.hidden) return;
-  const info = await fetchRoomCounts(cleanRegion(settings.region));
-  roomCounts = info?.rooms ?? null;
-  roomMaps = info?.maps ?? {};
+  const res = await fetchServers();
+  if (!res) { modeCounts = null; renderRoomCounts(); return; }
+  const counts = { ffa: 0, teams: 0, gungame: 0 };
+  for (const s of res.servers) if (s.mode in counts) counts[s.mode] += s.humans ?? 0;
+  modeCounts = counts;
   renderRoomCounts();
 }
 refreshRoomCounts();
@@ -409,19 +407,25 @@ function connectRoom(room, { map = settings.map, weaponFilter = settings.weaponF
   });
 }
 
-// Online quick play: joins your mode's room in your preferred region, unless
-// it's empty and another mode in that region has people.
+// Online quick play: joins an open active server if one exists (preferring your
+// selected mode), otherwise opens Create Server so you can spin one up.
 async function goOnline() {
   startAudio();
   $('play-online').disabled = true;
-  $('net-status').textContent = 'Connecting…';
+  $('net-status').textContent = 'Checking servers…';
   $('net-status').classList.remove('hidden');
-  const reg = cleanRegion(settings.region);
-  const info = await fetchRoomCounts(reg);
-  if (info) { roomCounts = info.rooms; roomMaps = info.maps; }
-  renderRoomCounts();
-  const room = pickRoom(settings.mode, roomCounts ?? {}, reg);
-  connectRoom(room);
+  const res = await fetchServers();
+  $('play-online').disabled = false;
+  $('net-status').classList.add('hidden');
+  const open = (res?.servers ?? []).filter((s) => s.humans > 0 && s.humans < (s.maxHumans ?? 10));
+  if (!open.length) {
+    openServerBrowser('create');
+    return;
+  }
+  const sameMode = open.filter((s) => s.mode === settings.mode);
+  const pool = sameMode.length ? sameMode : open;
+  pool.sort((a, b) => b.humans - a.humans);
+  connectRoom(pool[0].id);
 }
 
 function leaveOnline(status = '') {
@@ -513,11 +517,9 @@ function renderServerList() {
     if (srvFilterMode !== 'all' && s.mode !== srvFilterMode) return false;
     return true;
   });
-  // Populated servers first, then custom servers, then lowest ping.
+  // Most players first, then lowest ping.
   rows.sort((a, b) => {
-    if ((b.humans > 0) !== (a.humans > 0)) return b.humans > 0 ? 1 : -1;
     if (b.humans !== a.humans) return b.humans - a.humans;
-    if (!!b.custom !== !!a.custom) return b.custom ? 1 : -1;
     const pa = regionPings[a.region] ?? 9999;
     const pb = regionPings[b.region] ?? 9999;
     if (pa !== pb) return pa - pb;
@@ -525,8 +527,12 @@ function renderServerList() {
   });
   if (!rows.length) {
     tbody.innerHTML = '';
-    empty.textContent = 'No servers match these filters. Try another region or create one!';
+    const msg = srvListData.length
+      ? 'No servers match these filters.'
+      : 'No active servers right now. Servers shut down automatically when empty.';
+    empty.innerHTML = `<div>${msg}</div><button class="btn online-sub" id="srv-empty-create" type="button">+ CREATE SERVER</button>`;
     empty.classList.remove('hidden');
+    $('srv-empty-create')?.addEventListener('click', () => setSrvTab('create'));
     return;
   }
   empty.classList.add('hidden');
@@ -536,15 +542,12 @@ function renderServerList() {
     const ms = regionPings[s.region];
     const full = s.humans >= (s.maxHumans ?? 10);
     const live = s.humans > 0;
-    const badge = s.official
-      ? '<span class="srv-badge official">Official</span>'
-      : '<span class="srv-badge custom">Custom</span>';
     const wf = s.mode === 'ffa' && s.weapons && s.weapons !== 'all' && WEAPON_FILTERS[s.weapons]
       ? `<span class="srv-badge filter">${escapeHtml(WEAPON_FILTERS[s.weapons].label)}</span>`
       : '';
     const botsTag = s.bots > 0 ? ` <small>+${s.bots}b</small>` : '';
     return `<tr class="srv-row${live ? ' srv-live' : ''}" data-room="${escapeHtml(s.id)}">
-      <td><div class="srv-name"><span>${escapeHtml(s.name)}</span>${badge}${wf}</div></td>
+      <td><div class="srv-name"><span>${escapeHtml(s.name)}</span>${wf}</div></td>
       <td>${MODE_LABELS[s.mode] ?? s.mode}</td>
       <td>${escapeHtml(mapName)}</td>
       <td>${escapeHtml(reg)}</td>
