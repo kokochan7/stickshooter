@@ -87,10 +87,9 @@ const { icons, glyphs } = renderGunIcons(view.renderer);
 hud.glyphs = glyphs;
 const buyMenu = new BuyMenu(icons, (item) => pendingActions.push({ type: 'buy', item }));
 const settingsPanel = new SettingsPanel(settings, onSettingChange);
-// Smooth CS 1.6 visual camera kick: eases into 55% of viewpunch over 40 ms so
-// shots roll the screen smoothly instead of violently snapping on one tick,
-// while bullets keep the exact CS 1.6 (aim + 2 * punch) spray pattern.
-const CAM_PUNCH_SCALE = 0.55;
+// Full 1.0x CS 1.6 visual camera climb with 40 ms smooth roll easing so shots
+// climb to exact CS 1.6 viewpunch height without snapping in a single tick.
+const CAM_PUNCH_SCALE = 1;
 const CAM_PUNCH_EASE = 0.04;
 let camPunchP = 0, camPunchY = 0;
 // Explosion rumble offset (decays back to 0 independently of weapon recoil).
