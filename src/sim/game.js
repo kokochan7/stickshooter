@@ -98,6 +98,7 @@ export class Game {
     this.setMap(map);
     if (winLimit != null) this.setWinLimit(winLimit);
     this.players = [];
+    this._rosterRev = 0;
     this.time = 0;
     this.tickCount = 0;
     this.events = [];
@@ -218,6 +219,7 @@ export class Game {
       burstLeft: 0, burstNext: 0, burstSpread: 0, silencing: 0, silenceEnd: 0, ggLevel: 0,
     };
     this.players.push(p);
+    this._rosterRev++;
     return p;
   }
 
@@ -227,6 +229,7 @@ export class Game {
     if (p?.controlledBy) { const c = this.getPlayer(p.controlledBy); if (c) c.controlling = null; }
     if (p && this.objective) { Obj.dropBomb(this, p); Obj.releaseHostages(this, p); }
     this.players = this.players.filter((p) => p.id !== id);
+    this._rosterRev++;
   }
 
   // The team a new player joins: the smaller one in teams, 'ffa' otherwise.
@@ -248,6 +251,7 @@ export class Game {
     const order = [...this.players.filter((p) => !p.isBot), ...this.players.filter((p) => p.isBot)];
     for (const p of order) p.team = null;
     for (const p of order) p.team = this.defaultTeam();
+    this._rosterRev++;
     this.resetScores();
   }
 
@@ -306,7 +310,7 @@ export class Game {
       p.ggLevel = others.length ? Math.min(GG_LAST - 1, Math.min(...others.map((o) => o.ggLevel ?? 0))) : 0;
     }
     if (this.objective && this.round.state !== 'none') {
-      if (!Obj.canSpawnNow(this)) { p.alive = false; p.respawnAt = NEVER; return; }
+      if (!Obj.canSpawnNow(this)) { p.alive = false; p.respawnAt = NEVER; this._rosterRev++; return; }
       this.spawn(p);
       p.frozenUntil = Math.max(this.round.freezeEnd, this.time + (this.round.state === 'freeze' ? 0 : 1));
       return;
@@ -350,6 +354,7 @@ export class Game {
     // Objective rounds: you come back on the new side next round (or right
     // away during the buy time).
     if (this.objective) p.respawnAt = this.round.state === 'freeze' ? this.time : NEVER;
+    this._rosterRev++;
     this.emit({ type: 'team', pid: p.id, team });
     return true;
   }
@@ -428,6 +433,7 @@ export class Game {
     p.yaw = best.yaw;
     p.pitch = 0;
     p.alive = true;
+    this._rosterRev++;
     p.health = MAX_HEALTH;
     // A new life (and in objective rounds, a new round) restarts the kill
     // money streak and the multi-kill chain.
@@ -662,6 +668,7 @@ export class Game {
       p.respawnAt = NEVER;
       p.weapons = emptyWeapons();
     }
+    this._rosterRev++;
   }
 
   takeOver(p, bot) {
@@ -697,6 +704,7 @@ export class Game {
     bot.nadePin = 0;
     bot.weapons = emptyWeapons();
     bot.respawnAt = this.objective ? NEVER : this.time + RESPAWN_TIME;
+    this._rosterRev++;
     this.emit({ type: 'takeover', pid: p.id, bot: bot.id, yaw: p.yaw, pitch: p.pitch });
     return true;
   }
@@ -1703,6 +1711,7 @@ export class Game {
   // cause: 'bomb' for the bomb going off.
   kill(victim, attacker, def, headshot, wallbang, cause = null) {
     victim.alive = false;
+    this._rosterRev++;
     // Someone playing a bot: the death is the bot's.
     this.scorer(victim).deaths++;
     // Objective rounds: one life per round.

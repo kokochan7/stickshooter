@@ -31,7 +31,7 @@
 //   { t: 'map', map }  an admin changed the map (the match restarts on it)
 //   (an outdated client is closed with code 4002 and a "refresh" reason)
 
-export const GAME_VERSION = '2.15';
+export const GAME_VERSION = '2.16';
 export const PROTOCOL_VERSION = 30; // 30: exact CS 1.6 recoil & spray patterns (29: push-to-talk voice chat (K)) (28: live online name sync) (27: in-game chat) (26: 120 Hz tick rate + customizable winLimit)
 export const CHAT_MAX_LEN = 120;
 export function cleanChat(text) {

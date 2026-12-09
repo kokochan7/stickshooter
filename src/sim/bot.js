@@ -10,6 +10,8 @@ import { teamPlan, mapMiddle } from './botplan.js';
 import { WP_JUMP, WP_CROUCH } from './nav.js';
 
 const DEG = Math.PI / 180;
+const COS_FOV = Math.cos(75 * DEG);
+const EMPTY_TEAM = Object.freeze([]);
 
 // reaction: seconds before the first shot at a new target. aimError: initial
 // miss in degrees, shrinking at errorDecay per second. wobble: an aim drift in
@@ -108,6 +110,15 @@ export class BotBrain {
     this.reset();
   }
 
+  // Unregister this brain when the bot is removed from the game so stale
+  // brains don't accumulate in the game's registry.
+  dispose() {
+    const m = registry.get(this.game);
+    if (!m) return;
+    if (m.get(this.p.id) === this) m.delete(this.p.id);
+    m.teamCache = null;
+  }
+
   // Other bots on our side that are alive (in FFA: every other bot, used only
   // for spreading out, never for holding fire).
   allies() {
@@ -120,20 +131,29 @@ export class BotBrain {
   team() {
     const g = this.game, m = brainsOf(g);
     let c = m.teamCache;
-    let alive = 0;
-    for (const b of m.values()) if (b.p.alive) alive++;
-    if (!c || c.time !== g.time || c.players !== g.players || c.size !== m.size || c.mode !== g.mode || c.alive !== alive) {
-      const inGame = new Set(g.players);
-      c = m.teamCache = { time: g.time, players: g.players, size: m.size, mode: g.mode, alive, lists: new Map() };
-      for (const b of m.values()) {
-        if (!b.p.alive || !inGame.has(b.p)) continue;
-        const key = g.mode !== 'teams' ? 'ffa' : b.p.team;
-        if (!c.lists.has(key)) c.lists.set(key, []);
-        c.lists.get(key).push(b);
-      }
-      for (const list of c.lists.values()) list.sort((a, b) => a.p.id - b.p.id);
+    const rev = g._rosterRev ?? -1;
+    if (c && c.tick === g.tickCount && c.rev === rev && c.size === m.size && c.mode === g.mode) {
+      return c.lists.get(g.mode !== 'teams' ? 'ffa' : this.p.team) ?? EMPTY_TEAM;
     }
-    return c.lists.get(g.mode !== 'teams' ? 'ffa' : this.p.team) ?? [];
+    let alive = 0;
+    for (const b of m.values()) if (b.p.alive && b.p.controlledBy == null) alive++;
+    if (c && c.rev === rev && c.size === m.size && c.mode === g.mode && c.alive === alive) {
+      c.tick = g.tickCount;
+      return c.lists.get(g.mode !== 'teams' ? 'ffa' : this.p.team) ?? EMPTY_TEAM;
+    }
+    const inGame = new Set(g.players);
+    c = m.teamCache = { tick: g.tickCount, rev, size: m.size, mode: g.mode, alive, lists: new Map() };
+    for (const [id, b] of m) {
+      if (!inGame.has(b.p)) { m.delete(id); continue; }
+      if (!b.p.alive || b.p.controlledBy != null) continue;
+      const key = g.mode !== 'teams' ? 'ffa' : b.p.team;
+      let list = c.lists.get(key);
+      if (!list) c.lists.set(key, (list = []));
+      list.push(b);
+    }
+    c.size = m.size;
+    for (const list of c.lists.values()) list.sort((a, b) => a.p.id - b.p.id);
+    return c.lists.get(g.mode !== 'teams' ? 'ffa' : this.p.team) ?? EMPTY_TEAM;
   }
 
   // Take the role our team has least of (ties broken at random).
@@ -160,7 +180,10 @@ export class BotBrain {
     this.pitch = 0;
     this.path = null;
     this.pathIdx = 0;
+    this.pathGoal = null;
+    this.pathFailUntil = 0;
     this.repathAt = 0;
+    this.repathStaticAt = 0;
     this.target = null;
     this.targetVisible = false;
     this.lastSeenPos = null;
@@ -170,6 +193,7 @@ export class BotBrain {
     this.nextScan = 0;
     this.burstLeft = 0;
     this.burstPauseUntil = 0;
+    this.lastFireSeen = this.p.lastFire;
     this.strafeDir = 1;
     this.strafeChangeAt = 0;
     this.stuckTime = 0;
@@ -220,6 +244,10 @@ export class BotBrain {
     this.nadeThrow = null; // { slot, aim: [x, y, z], phase, until }
     this.nadeNextTry = 0;
     this.smokeTried = 0;
+    this._nextClearPath = null;
+    this._nextClearIdx = -1;
+    this._nextClearAt = -1;
+    this._nextClearVal = false;
   }
 
   // Throw a grenade now and then: an HE at someone at mid
@@ -237,9 +265,26 @@ export class BotBrain {
     if (!heLevel && Math.random() > (lost ? 0.45 : 0.12)) return;
     const pos = lost ? this.lastSeenPos : tgt.pos;
     // Don't land it on teammates.
-    if (g.mode === 'teams' && this.allies().some((b) => Math.hypot(b.p.pos[0] - pos[0], b.p.pos[2] - pos[2]) < 6)) return;
+    if (g.mode === 'teams') {
+      for (const b of this.team()) {
+        if (b === this) continue;
+        const dx = b.p.pos[0] - pos[0], dz = b.p.pos[2] - pos[2];
+        if (dx * dx + dz * dz < 36) return;
+      }
+    }
     // Or on hostages (killing one costs money).
-    if (g.hostages.some((h) => h.alive && Math.hypot(h.pos[0] - pos[0], h.pos[2] - pos[2]) < 12)) return;
+    for (const h of g.hostages) {
+      if (!h.alive) continue;
+      const dx = h.pos[0] - pos[0], dz = h.pos[2] - pos[2];
+      if (dx * dx + dz * dz < 144) return;
+    }
+    // Don't bounce an HE off a wall or crate right in front of our own face.
+    const solve = this.throwAngles(pos);
+    let a = -solve.pitch / DEG;
+    a = a < 0 ? -10 + a * (80 / 90) : -10 + a * (100 / 90);
+    const dir = aimDir(solve.yaw, -a * DEG);
+    const eye = g.eyePos(p);
+    if (!g.world.visible(eye[0], eye[1], eye[2], eye[0] + dir[0] * 2.2, eye[1] + dir[1] * 2.2, eye[2] + dir[2] * 2.2)) return;
     this.startNade('grenade', [pos[0], pos[1], pos[2]]);
   }
 
@@ -307,7 +352,7 @@ export class BotBrain {
   think(dt) {
     const g = this.game, p = this.p;
     const cmd = emptyCmd();
-    if (!p.alive) {
+    if (!p.alive || p.controlledBy != null) {
       if (this.wasAlive) this.reset();
       this.wasAlive = false;
       cmd.yaw = p.yaw; cmd.pitch = p.pitch;
@@ -325,6 +370,16 @@ export class BotBrain {
       this.startAt = Math.max(g.time, p.frozenUntil ?? 0) + Math.random() * (this.role === 'rush' ? 0.4 : 1.2);
       this.glanceNext = g.time + Math.random() * this.glanceEvery;
       this.buyLoadout();
+    }
+    // Frozen (round buy time / match start / match over): cannot move, shoot,
+    // or use. Skip AI pathing/raycasts so stuck detection doesn't fire and
+    // burn A* paths while standing still.
+    if (g.frozen(p)) {
+      this.stuckTime = 0;
+      this.jumpNext = false;
+      if (p.active !== 'primary' && weaponValue(p.weapons.primary) > 0) cmd.slot = 'primary';
+      cmd.yaw = this.yaw; cmd.pitch = this.pitch;
+      return cmd;
     }
     const t = g.time;
     const eye = g.eyePos(p);
@@ -353,8 +408,17 @@ export class BotBrain {
       cmd.slot = ['primary', 'secondary'].find((s) => weaponValue(p.weapons[s]) > 0) ?? 'melee';
     }
     const tgt = this.target ? g.getPlayer(this.target) : null;
+    const inCombat = !!(tgt && tgt.alive && this.targetVisible);
+    // Prefer a primary with ammo when out of combat, or when holding knife in
+    // combat with a loaded primary.
+    if (!cmd.slot && !this.nadeThrow && !p.task && p.active !== 'primary' && !def?.bomb && !def?.grenade) {
+      const prim = p.weapons.primary;
+      if (weaponValue(prim) > 0 && (!inCombat || (prim.clip > 0 && p.active === 'melee'))) {
+        cmd.slot = 'primary';
+      }
+    }
 
-    if (tgt && tgt.alive && this.targetVisible) {
+    if (inCombat) {
       // --- Combat ---
       const aimY = this.aimHead ? (tgt.ducked ? 0.88 : 1.6) : (tgt.ducked ? 0.6 : 1.1);
       // Lead the target a little based on its velocity.
@@ -363,6 +427,13 @@ export class BotBrain {
       const dx = ax - eye[0], dy = ay - eye[1], dz = az - eye[2];
       const dist = Math.hypot(dx, dy, dz);
       fightDist = dist;
+      // Mid-fight close-range empty primary: pull a loaded pistol instead of
+      // reloading for 3 s in the enemy's face.
+      if (!cmd.slot && p.active === 'primary' && w && w.clip === 0 && dist < 12 && p.weapons.secondary?.clip > 0) {
+        cmd.slot = 'secondary';
+      } else if (!cmd.slot && p.active === 'secondary' && dist >= 12 && p.weapons.primary?.clip > 0) {
+        cmd.slot = 'primary';
+      }
       let wantYaw = Math.atan2(-dx, -dz);
       let wantPitch = Math.atan2(dy, Math.hypot(dx, dz));
       // Aim error shrinks the longer we track the target.
@@ -401,11 +472,27 @@ export class BotBrain {
       this.braking = dist >= LONG_RANGE && !def?.pellets && !def?.melee && t >= this.reactionUntil - 0.15;
 
       // Scope a sniper rifle at range; zoom the AUG / SG 552 only far out.
+      // Unscope snipers at point-blank range so they aren't stuck at scoped speed.
       if (def?.zoomLevels) {
         const zoomAt = def.scope ? 6 : 28;
+        const unzoomAt = def.scope ? 4.5 : zoomAt - 6;
         if (p.zoom === 0 && dist > zoomAt && !p.resumeZoomAt && t >= p.deployEnd) cmd.alt = this.pressAlt();
-        else if (!def.scope && p.zoom > 0 && dist < zoomAt - 6) cmd.alt = this.pressAlt();
+        else if (p.zoom > 0 && dist < unzoomAt) cmd.alt = this.pressAlt();
         else this.altToggle = false;
+      }
+
+      // Track fired rounds accurately at any tick rate before deciding whether
+      // to keep holding the trigger for this burst.
+      if (p.lastFire > this.lastFireSeen) {
+        this.lastFireSeen = p.lastFire;
+        if (this.burstLeft > 0) {
+          this.burstLeft--;
+          // Pause long enough for the spray to reset; longer far out.
+          if (this.burstLeft <= 0) {
+            const reset = fightDist > LONG_RANGE ? 0.45 + Math.random() * 0.25 : (0.2 + Math.random() * 0.3) / this.skill.burst;
+            this.burstPauseUntil = t + reset;
+          }
+        }
       }
 
       if (def?.melee) {
@@ -414,10 +501,14 @@ export class BotBrain {
         if (def.auto && !def.pellets && !def.scope) {
           if (t >= this.burstPauseUntil) {
             if (this.burstLeft <= 0) {
-              // Far out, tap one to three: the first bullets of a burst are
-              // the accurate ones.
-              const n = dist > 30 ? 1 + Math.random() * 1.5 : dist > LONG_RANGE ? 2 + Math.random() * 2 : dist > 12 ? 4 + Math.random() * 4 : 8 + Math.random() * 8;
-              this.burstLeft = Math.max(1, Math.round(n * (dist > LONG_RANGE ? 1 : this.skill.burst)));
+              if (def.spinUp) {
+                this.burstLeft = Math.round(16 + Math.random() * 14);
+              } else {
+                // Far out, tap one to three: the first bullets of a burst are
+                // the accurate ones.
+                const n = dist > 30 ? 1 + Math.random() * 1.5 : dist > LONG_RANGE ? 2 + Math.random() * 2 : dist > 12 ? 4 + Math.random() * 4 : 8 + Math.random() * 8;
+                this.burstLeft = Math.max(1, Math.round(n * (dist > LONG_RANGE ? 1 : this.skill.burst)));
+              }
             }
             wantFire = true;
           }
@@ -555,13 +646,30 @@ export class BotBrain {
       }
       if (obj?.hold) {
         // Planting or defusing: stand still with the key held.
-      } else if (goal && !moveDir && (!this.path || this.pathIdx >= this.path.length || t >= this.repathAt)) {
-        this.path = this.routeTo(goal, drop ? false : obj?.detour ?? !obj?.urgent, !!obj?.walkOnly);
-        this.pathIdx = 0;
-        this.repathAt = t + (drop ? 1 : roaming ? 8 : 1.5);
-        if (!this.path) {
-          if (goal === this.lastSeenPos) this.lastSeenPos = null;
-          if (roaming) this.roamGoal = null;
+      } else if (goal && !moveDir) {
+        const gx = goal[0], gz = goal[2] ?? goal[1];
+        const goalDist2 = (gx - p.pos[0]) * (gx - p.pos[0]) + (gz - p.pos[2]) * (gz - p.pos[2]);
+        const goalMoved = !this.pathGoal || (gx - this.pathGoal[0]) * (gx - this.pathGoal[0]) + (gz - this.pathGoal[1]) * (gz - this.pathGoal[1]) > 4;
+        const exhausted = this.path && this.pathIdx >= this.path.length;
+        const needPath = (!this.path && t >= this.pathFailUntil) ||
+          (goalMoved && (exhausted || t >= this.repathAt)) ||
+          (exhausted && goalDist2 > 1.0 && t >= this.pathFailUntil && t >= this.repathAt) ||
+          (t >= this.repathStaticAt && goalDist2 > 1.0);
+        if (needPath) {
+          const found = this.routeTo(goal, drop ? false : obj?.detour ?? !obj?.urgent, !!obj?.walkOnly);
+          this.pathIdx = 0;
+          this.pathGoal = [gx, gz];
+          this.repathAt = t + (drop ? 1 : roaming ? 8 : 1.5);
+          this.repathStaticAt = t + (drop ? 2 : roaming ? 8 : 6 + Math.random() * 2);
+          if (found) {
+            this.path = found;
+          } else {
+            // Back off on unreachable goals instead of retrying A* every 120 Hz tick.
+            this.path = [];
+            this.pathFailUntil = t + 1.5;
+            if (goal === this.lastSeenPos) this.lastSeenPos = null;
+            if (roaming) this.roamGoal = null;
+          }
         }
       }
       let travel = false;
@@ -573,7 +681,18 @@ export class BotBrain {
         // is clear from where we actually stand; otherwise we'd cut the
         // corner into whatever the path was steering around.
         const next = this.path[this.pathIdx + 1];
-        const nextClear = next && d < 2 && !(next[3] & WP_JUMP) && this.nav.walkable(p.pos[0], p.pos[2], next[0], next[1], p.pos[1]);
+        let nextClear = false;
+        if (next && d < 2 && !(next[3] & WP_JUMP)) {
+          if (this._nextClearPath === this.path && this._nextClearIdx === this.pathIdx && t < this._nextClearAt) {
+            nextClear = this._nextClearVal;
+          } else {
+            nextClear = this.nav.walkable(p.pos[0], p.pos[2], next[0], next[1], p.pos[1]);
+            this._nextClearPath = this.path;
+            this._nextClearIdx = this.pathIdx;
+            this._nextClearAt = t + 0.08;
+            this._nextClearVal = nextClear;
+          }
+        }
         // A ledge to jump up onto (the roof from the top of a ladder): jump
         // as we reach its foot. A duct or a low ceiling: crouch through it.
         const flags = wp[3] ?? 0;
@@ -651,6 +770,7 @@ export class BotBrain {
       else this.travelDir = null;
       if (w && !p.reloading && w.clip < WEAPONS[w.id].clip * 0.5 && w.reserve > 0) cmd.reload = true;
       this.burstLeft = 0;
+      this.lastFireSeen = p.lastFire;
       if (def?.zoomLevels && p.zoom > 0) cmd.alt = this.pressAlt();
     }
 
@@ -690,14 +810,6 @@ export class BotBrain {
     if (wantFire) {
       if (def.auto && !def.pellets && !def.scope) {
         cmd.fire = true;
-        if (p.fireHeld && p.lastFire >= t - 0.001) {
-          this.burstLeft--;
-          // Pause long enough for the spray to reset; longer far out.
-          if (this.burstLeft <= 0) {
-            const reset = fightDist > LONG_RANGE ? 0.45 + Math.random() * 0.25 : (0.2 + Math.random() * 0.3) / this.skill.burst;
-            this.burstPauseUntil = t + reset;
-          }
-        }
       } else {
         // Semi-auto: tap.
         this.fireToggle = !this.fireToggle;
@@ -724,9 +836,13 @@ export class BotBrain {
         this.path = null;
         // Players are solid: if someone is in the way, step round them
         // rather than hopping into their back.
-        const g = this.game;
-        const blocker = g.players.some((o) => o !== p && o.alive && Math.hypot(o.pos[0] - p.pos[0], o.pos[2] - p.pos[2]) < 1.3);
-        if (blocker) { this.sidestepUntil = g.time + 0.6; this.sidestepDir = g.rand() < 0.5 ? -1 : 1; }
+        let blocker = false;
+        for (const o of g.players) {
+          if (o === p || !o.alive) continue;
+          const bdx = o.pos[0] - p.pos[0], bdz = o.pos[2] - p.pos[2];
+          if (bdx * bdx + bdz * bdz < 1.69) { blocker = true; break; }
+        }
+        if (blocker) { this.sidestepUntil = g.time + 0.6; this.sidestepDir = Math.random() < 0.5 ? -1 : 1; }
         else this.jumpNext = true;
       }
       if (this.sidestepUntil > this.game.time) { cmd.side = this.sidestepDir; cmd.fwd *= 0.3; }
@@ -752,7 +868,7 @@ export class BotBrain {
     if (g.round.state !== 'live' && g.round.state !== 'freeze') return null;
     const plan = this.plan();
     const b = g.bomb;
-    const sites = Object.keys(g.map.sites ?? {});
+    const sites = g.map._siteKeys ?? (g.map._siteKeys = Object.keys(g.map.sites ?? {}));
     const [idx, n] = this.teamIndex();
     const late = g.round.endsAt - t < 35; // no time left for slow plans
     const waiting = !late && t < plan.goAt; // slow / fake plans before they commit
@@ -779,7 +895,8 @@ export class BotBrain {
         if (b.state === 'dropped' && this.nearestTo(b.pos) < 2) return { goal: b.pos, urgent: true, critical: true };
         if (b.state === 'planted') return this.postPlant(b);
         const site = g.map.sites[g.plan];
-        const other = sites.find((k) => k !== g.plan);
+        let other = null;
+        for (let i = 0; i < sites.length; i++) if (sites[i] !== g.plan) { other = sites[i]; break; }
         // Someone else has the bomb: the bot nearest to them sticks close
         // and covers them on the way in (not on split or spread plays,
         // where everyone takes their own way).
@@ -843,20 +960,43 @@ export class BotBrain {
       return { goal: this.spotGoal('hold' + site, g.map.sites[site], 0.2, 12) };
     }
     // Hostage rescue.
-    const hs = g.hostages.filter((h) => h.state !== 'rescued' && h.state !== 'dead');
+    let liveCount = 0;
+    let firstFree = null, follow = null;
+    let mineCount = 0, lag = false;
+    for (let i = 0; i < g.hostages.length; i++) {
+      const h = g.hostages[i];
+      if (h.state === 'rescued' || h.state === 'dead') continue;
+      liveCount++;
+      if (h.state === 'idle') { if (!firstFree) firstFree = h; }
+      else if (h.state === 'follow') {
+        if (!follow) follow = h;
+        if (h.leader === p.id) {
+          mineCount++;
+          const dx = h.pos[0] - p.pos[0], dz = h.pos[2] - p.pos[2];
+          if (dx * dx + dz * dz > 49) lag = true;
+        }
+      }
+    }
+    const nthLive = (k) => {
+      if (!liveCount) return null;
+      let target = k % liveCount;
+      for (let i = 0; i < g.hostages.length; i++) {
+        const h = g.hostages[i];
+        if (h.state === 'rescued' || h.state === 'dead') continue;
+        if (target-- === 0) return h;
+      }
+      return null;
+    };
     if (p.team === 'blue') {
-      const mine = hs.filter((h) => h.state === 'follow' && h.leader === p.id);
-      const free = hs.filter((h) => h.state === 'idle');
       // Pick up any free hostage within reach on the way.
       const near = hostageInReach(g, p);
       if (near && near.state === 'idle') {
         this.useToggle = !this.useToggle;
         cmd.use = this.useToggle;
       }
-      if (mine.length) {
+      if (mineCount) {
         // Lead them home, waiting for anyone falling behind.
-        if (free.length && mine.length < 2 && near) return { goal: free[0].pos, urgent: true, critical: true };
-        const lag = mine.some((h) => Math.hypot(h.pos[0] - p.pos[0], h.pos[2] - p.pos[2]) > 7);
+        if (firstFree && mineCount < 2 && near) return { goal: firstFree.pos, urgent: true, critical: true };
         if (lag) return { hold: true };
         // Home by a way the hostages can walk: no ledges to jump, no ducts.
         this.pickSpot('rescue', g.map.rescue[0], 0.3, 30);
@@ -866,29 +1006,40 @@ export class BotBrain {
         this.hostageGoal = null;
         return { goal: this.spotGoal('mid', this.midRect(14), 0, 9) };
       }
-      if (free.length) {
+      if (firstFree) {
         // Go for the nearest hostage nobody else on the team is going for.
-        const taken = new Set(this.allies().map((b) => b.hostageGoal));
-        const dist = (h) => Math.hypot(h.pos[0] - p.pos[0], h.pos[2] - p.pos[2]) + (taken.has(h.id) ? 25 : 0);
-        free.sort((a, b2) => dist(a) - dist(b2));
-        this.hostageGoal = free[0].id;
-        if (plan.name === 'split') return { goal: free[0].pos, detour: idx % 2 ? plan.flip : -plan.flip, critical: true };
-        return { goal: free[0].pos, urgent: true, detour: this.lane(), critical: true };
+        const team = this.team();
+        let bestH = null, bestD = Infinity;
+        for (let i = 0; i < g.hostages.length; i++) {
+          const h = g.hostages[i];
+          if (h.state !== 'idle') continue;
+          let taken = false;
+          for (let j = 0; j < team.length; j++) {
+            const ally = team[j];
+            if (ally !== this && ally.hostageGoal === h.id) { taken = true; break; }
+          }
+          const d = Math.hypot(h.pos[0] - p.pos[0], h.pos[2] - p.pos[2]) + (taken ? 25 : 0);
+          if (d < bestD) { bestD = d; bestH = h; }
+        }
+        if (bestH) {
+          this.hostageGoal = bestH.id;
+          if (plan.name === 'split') return { goal: bestH.pos, detour: idx % 2 ? plan.flip : -plan.flip, critical: true };
+          return { goal: bestH.pos, urgent: true, detour: this.lane(), critical: true };
+        }
       }
       this.hostageGoal = null;
       // Nothing to do for the hostages: push toward them anyway.
-      const h = hs[idx % Math.max(1, hs.length)];
+      const h = nthLive(idx);
       return h ? { goal: h.pos, detour: this.lane() } : null;
     }
     // Red: guard the hostages, one or two of us on each, moving around them
     // now and then. A rusher with enough teammates goes hunting instead.
-    const follow = hs.find((x) => x.state === 'follow');
     if (follow) return { goal: follow.pos, urgent: true };
     if (plan.name === 'forward' && idx % 2 && n >= 2) return { goal: this.spotGoal('fwd', this.midRect(14), 0, 10) };
     // A rusher with enough teammates holds a forward angle instead of
     // wandering off: the hostages come first.
     if (plan.name === 'guard' && this.role === 'rush' && n >= 3) return { goal: this.spotGoal('fwd', this.midRect(14), 0, 10) };
-    const h = hs[idx % Math.max(1, hs.length)];
+    const h = nthLive(idx);
     if (!h) return null;
     const r = plan.name === 'ambush' ? 4 : 8;
     return { goal: this.spotGoal('guard' + h.id, { min: [h.pos[0] - r, h.pos[2] - r], max: [h.pos[0] + r, h.pos[2] + r] }, 0, 7) };
@@ -977,13 +1128,14 @@ export class BotBrain {
     if (def?.melee || dist < 4.5) return true;
     if (tgt.health <= 30 || tgt.reloading) return true;
     // Looking the other way.
-    const of = forwardVec(tgt.yaw);
+    const ofx = -Math.sin(tgt.yaw), ofz = -Math.cos(tgt.yaw);
     const dx = p.pos[0] - tgt.pos[0], dz = p.pos[2] - tgt.pos[2];
-    if ((dx * of[0] + dz * of[2]) / (Math.hypot(dx, dz) || 1) < 0.3) return true;
+    if ((dx * ofx + dz * ofz) / (Math.hypot(dx, dz) || 1) < 0.3) return true;
     // Two or more of us already on it, and we're healthy.
-    let on = 0;
-    for (const b of this.allies()) if (b.targetVisible && b.target === tgt.id) on++;
-    if (on >= 2 && p.health > 50 && this.game.mode === 'teams') return true;
+    if (p.health > 50 && this.game.mode === 'teams') {
+      let on = 0;
+      for (const b of this.team()) if (b !== this && b.targetVisible && b.target === tgt.id) if (++on >= 2) return true;
+    }
     // Close-range guns want to close the gap.
     if ((def?.pellets || def?.id === 'uzi' || def?.id === 'p90') && dist < 12) return this.engageRoll < 0.7;
     // Otherwise it's down to temperament, rolled once per fight.
@@ -998,24 +1150,38 @@ export class BotBrain {
     const ex = tgt.pos[0], ey = tgt.pos[1] + (tgt.ducked ? DUCK_EYE : STAND_EYE), ez = tgt.pos[2];
     const d0 = Math.hypot(ex - p.pos[0], ez - p.pos[2]) || 1;
     const ux = (ex - p.pos[0]) / d0, uz = (ez - p.pos[2]) / d0;
-    const taken = this.allies().map((b) => b.cover?.spot).filter(Boolean);
+    const taken = [];
+    for (const b of this.team()) if (b !== this && b.cover?.spot) taken.push(b.cover.spot);
     const seen = (x, y, z) => world.visible(ex, ey, ez, x, y, z);
     let best = null, bestScore = -Infinity;
     const a0 = Math.random() * Math.PI * 2;
     for (const r of [1, 2, 3.2, 4.6, 6]) {
       for (let k = 0; k < 12; k++) {
         const a = a0 + (k * Math.PI) / 6;
-        const [ci, cj] = nav.cellOf(p.pos[0] + Math.cos(a) * r, p.pos[2] + Math.sin(a) * r);
+        const ca = Math.cos(a), sa = Math.sin(a);
+        const [ci, cj] = nav.cellOf(p.pos[0] + ca * r, p.pos[2] + sa * r);
         if (!nav.isMain(ci, cj, p.pos[1])) continue;
         const [x, z] = nav.cellCenter(ci, cj);
+        const de2 = (ex - x) * (ex - x) + (ez - z) * (ez - z);
+        if (de2 < 36) continue;
+        const de = Math.sqrt(de2);
+        // Upper-bound score check before expensive walkable + visible raycasts.
+        let baseScore = -r - Math.max(0, ca * ux + sa * uz) * r * 0.8;
+        if (def?.scope) baseScore += Math.min(de, 40) * 0.05;
+        if (def?.pellets) baseScore -= de * 0.1;
+        for (let ti = 0; ti < taken.length; ti++) {
+          const o = taken[ti];
+          const tdx = o[0] - x, tdz = o[1] - z;
+          if (tdx * tdx + tdz * tdz < 6.25) baseScore -= 6;
+        }
+        if (baseScore + 0.6 <= bestScore) continue;
         const fy = nav.floorAt(x, z, p.pos[1]);
         if (Math.abs(fy - p.pos[1]) > 1.5 || !nav.walkable(p.pos[0], p.pos[2], x, z, p.pos[1])) continue;
-        const de = Math.hypot(ex - x, ez - z);
-        if (de < 6) continue;
         const standSeen = seen(x, fy + STAND_EYE, z);
         let low = false, peek = null;
         if (standSeen) {
           // Low cover: ducked head and body hidden.
+          if (baseScore <= bestScore) continue;
           if (seen(x, fy + DUCK_EYE, z) || seen(x, fy + 0.6, z)) continue;
           low = true;
         } else {
@@ -1034,12 +1200,7 @@ export class BotBrain {
           }
           if (!peek) continue;
         }
-        let score = -r - Math.max(0, Math.cos(a) * ux + Math.sin(a) * uz) * r * 0.8;
-        if (!low) score += 0.6;
-        // Snipers like it far, shotguns like it close.
-        if (def?.scope) score += Math.min(de, 40) * 0.05;
-        if (def?.pellets) score -= de * 0.1;
-        for (const o of taken) if (Math.hypot(o[0] - x, o[1] - z) < 2.5) score -= 6;
+        const score = low ? baseScore : baseScore + 0.6;
         if (score > bestScore) { bestScore = score; best = { spot: [x, z], peek, low }; }
       }
     }
@@ -1174,7 +1335,8 @@ export class BotBrain {
     const far = this.role === 'anchor' || this.role === 'lurk';
     const [r0, r1] = far ? [7, 15] : [3.5, 9];
     const bx = b.pos[0], by = b.pos[1] + 0.3, bz = b.pos[2];
-    const taken = this.allies().filter((a) => a.objSpotKey === key && a.objSpot).map((a) => a.objSpot);
+    const taken = [];
+    for (const a of this.team()) if (a !== this && a.objSpotKey === key && a.objSpot) taken.push(a.objSpot);
     let best = null, bestScore = -Infinity;
     for (let i = 0; i < 40; i++) {
       const a = Math.random() * Math.PI * 2, r = r0 + Math.random() * (r1 - r0);
@@ -1195,7 +1357,7 @@ export class BotBrain {
       }
       let score = Math.min(walls, 3) * 2 - Math.max(0, walls - 4) * 2 + Math.random() * 2;
       score += Math.max(0, Math.min(fy - b.pos[1], 6)) * 0.8; // looking down on the bomb
-      for (const o of taken) if (Math.hypot(o[0] - x, o[1] - z) < 4) score -= 8;
+      for (const o of taken) if ((o[0] - x) * (o[0] - x) + (o[1] - z) * (o[1] - z) < 16) score -= 8;
       if (score > bestScore) { bestScore = score; best = [x, z, fy]; }
     }
     if (best) {
@@ -1250,17 +1412,23 @@ export class BotBrain {
 
   scan(eye) {
     const g = this.game, p = this.p, t = g.time;
-    const allies = this.allies();
+    const team = this.team();
     let best = null, bestScore = Infinity;
     let noise = null, noiseD = Infinity;
     let seen = 0;
-    const f = forwardVec(this.yaw);
-    for (const o of g.players) {
+    const fx = -Math.sin(this.yaw), fz = -Math.cos(this.yaw);
+    const px = p.pos[0], pz = p.pos[2];
+    const ex = eye[0], ey = eye[1], ez = eye[2];
+    const hasSmokes = g.smokes.length > 0;
+    const teamMode = g.mode === 'teams';
+    for (let i = 0; i < g.players.length; i++) {
+      const o = g.players[i];
       if (!o.alive || !isEnemy(p, o) || g.frozen(o)) continue;
-      const dx = o.pos[0] - p.pos[0], dz = o.pos[2] - p.pos[2];
-      const d = Math.hypot(dx, dz);
-      if (d > 90) continue;
-      const inFov = (dx * f[0] + dz * f[2]) / (d || 1) > Math.cos(75 * DEG) || d < 5;
+      const dx = o.pos[0] - px, dz = o.pos[2] - pz;
+      const d2 = dx * dx + dz * dz;
+      if (d2 > 8100) continue;
+      const d = Math.sqrt(d2);
+      const inFov = (dx * fx + dz * fz) / (d || 1) > COS_FOV || d < 5;
       const recentlyHurtBy = p.lastAttacker === o.id && t - p.lastHurtTime < 1.5;
       const aw = o.weapons?.[o.active];
       const quiet = aw?.silenced || WEAPONS[aw?.id]?.silenced;
@@ -1268,9 +1436,10 @@ export class BotBrain {
       if (!inFov && !recentlyHurtBy && !heard) continue;
       // Visible if head or chest is in line of sight.
       const oEye = o.ducked ? DUCK_EYE : STAND_EYE;
-      const vis = (g.world.visible(eye[0], eye[1], eye[2], o.pos[0], o.pos[1] + oEye, o.pos[2]) ||
-        g.world.visible(eye[0], eye[1], eye[2], o.pos[0], o.pos[1] + oEye * 0.7, o.pos[2])) &&
-        !(g.smokes.length && g.smokeBlocks(eye[0], eye[1], eye[2], o.pos[0], o.pos[1] + oEye * 0.8, o.pos[2]));
+      const ox = o.pos[0], oy = o.pos[1], oz = o.pos[2];
+      const vis = (g.world.visible(ex, ey, ez, ox, oy + oEye, oz) ||
+        g.world.visible(ex, ey, ez, ox, oy + oEye * 0.7, oz)) &&
+        !(hasSmokes && g.smokeBlocks(ex, ey, ez, ox, oy + oEye * 0.8, oz));
       if (vis && (inFov || recentlyHurtBy)) {
         seen++;
         // Score in metres: the nearest enemy wins unless someone else is
@@ -1280,11 +1449,14 @@ export class BotBrain {
         if (recentlyHurtBy) score -= 15;
         if (this.target === o.id && this.targetVisible) score -= 6;
         // Is it looking at us? Then it's the bigger threat.
-        const of = forwardVec(o.yaw);
-        if (-(dx * of[0] + dz * of[2]) / (d || 1) > 0.9) score -= 4;
+        const ofx = -Math.sin(o.yaw), ofz = -Math.cos(o.yaw);
+        if (-(dx * ofx + dz * ofz) / (d || 1) > 0.9) score -= 4;
         let on = 0;
-        for (const b of allies) if (b.target === o.id && b.targetVisible) on++;
-        score += on * (g.mode !== 'teams' ? 5 : 9);
+        for (let j = 0; j < team.length; j++) {
+          const b = team[j];
+          if (b !== this && b.target === o.id && b.targetVisible) on++;
+        }
+        score += on * (teamMode ? 9 : 5);
         // A per-bot, per-enemy preference that doesn't flicker.
         score += ((Math.sin(this.bias + o.id * 12.9898) * 43758.5453) % 1 + 1) % 1 * 6;
         if (score < bestScore) { bestScore = score; best = o; }
@@ -1298,9 +1470,14 @@ export class BotBrain {
     if (noise && !best && t >= this.ignoreNoiseUntil) {
       const hurt = p.lastAttacker === noise.id && t - p.lastHurtTime < 1.5;
       let crowd = 0;
-      for (const b of allies) {
+      for (let j = 0; j < team.length; j++) {
+        const b = team[j];
+        if (b === this) continue;
         const s = b.investigating && b.lastSeenPos;
-        if (s && Math.hypot(s[0] - noise.pos[0], s[2] - noise.pos[2]) < 10) crowd++;
+        if (s) {
+          const ndx = s[0] - noise.pos[0], ndz = s[2] - noise.pos[2];
+          if (ndx * ndx + ndz * ndz < 100) crowd++;
+        }
       }
       const go = hurt || noiseD < 8 || (crowd < 2 && Math.random() < this.style.curiosity);
       if (go) {
@@ -1360,7 +1537,8 @@ export class BotBrain {
   // already heading for.
   pickRoamGoal() {
     const nav = this.nav, p = this.p, g = this.game;
-    const heads = this.allies().map(BotBrain.heading);
+    const heads = [];
+    for (const b of this.team()) if (b !== this) heads.push(BotBrain.heading(b));
     // The team plan pulls the choice somewhere: a rally point to move as a
     // loose group, the enemy's side of the map, or close to where we are.
     const plan = this.plan();
@@ -1446,7 +1624,8 @@ export class BotBrain {
     const ax = p.pos[0], az = p.pos[2];
     const L = Math.hypot(gx - ax, gz - az);
     if (L < 14) return null;
-    const others = this.allies().map((b) => (Array.isArray(b.via) ? b.via : null)).filter(Boolean);
+    const others = [];
+    for (const b of this.team()) if (b !== this && Array.isArray(b.via)) others.push(b.via);
     let best = null, bestScore = -Infinity;
     // A side we were told to take: if nothing fits, look again a little
     // further out of the way before giving up on it.
@@ -1476,12 +1655,17 @@ export class BotBrain {
   spreadOut(dir, radius, weight) {
     const g = this.game, p = this.p;
     let px = 0, pz = 0;
-    for (const o of g.players) {
+    const r2 = radius * radius;
+    const myX = p.pos[0], myY = p.pos[1], myZ = p.pos[2];
+    const teamMode = g.mode === 'teams';
+    for (let i = 0; i < g.players.length; i++) {
+      const o = g.players[i];
       if (o === p || !o.alive || o.id === this.target) continue;
-      if (g.mode === 'teams' && isEnemy(p, o)) continue;
-      const dx = p.pos[0] - o.pos[0], dz = p.pos[2] - o.pos[2];
-      const d = Math.hypot(dx, dz);
-      if (d >= radius || Math.abs(o.pos[1] - p.pos[1]) > 2) continue;
+      if (teamMode && isEnemy(p, o)) continue;
+      const dx = myX - o.pos[0], dz = myZ - o.pos[2];
+      const d2 = dx * dx + dz * dz;
+      if (d2 >= r2 || Math.abs(o.pos[1] - myY) > 2) continue;
+      const d = Math.sqrt(d2);
       const k = (1 - d / radius) / (d || 0.01);
       px += dx * k; pz += dz * k;
     }

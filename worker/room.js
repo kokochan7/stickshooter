@@ -387,7 +387,7 @@ export class GameRoom extends DurableObject {
       changeMap: (id) => {
         const g = this.game;
         g.setMap(MAPS[id]);
-        for (const [pid, b] of this.brains) this.brains.set(pid, new BotBrain(g, g.getPlayer(pid), null, this.difficulty));
+        for (const [pid, b] of this.brains) { b.dispose(); this.brains.set(pid, new BotBrain(g, g.getPlayer(pid), null, this.difficulty)); }
         this.history.clear();
         g.restartMatch();
         const msg = JSON.stringify({ t: 'map', map: id });
@@ -423,6 +423,7 @@ export class GameRoom extends DurableObject {
     const want = !humans ? 0 : this.botTarget ?? Math.max(0, BOT_FILL - humans);
     while (this.brains.size > want) {
       const id = [...this.brains.keys()].pop();
+      this.brains.get(id)?.dispose();
       this.brains.delete(id);
       this.game.removePlayer(id);
     }

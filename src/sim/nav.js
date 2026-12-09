@@ -37,6 +37,12 @@ export const NAV_NONE = 0, NAV_WALK = 1, NAV_JUMP = 2;
 // Waypoint flags (4th entry of a path point).
 export const WP_JUMP = 1, WP_CROUCH = 2;
 
+// A* neighbor offsets: cardinals first (0:E, 1:W, 2:S, 3:N), then diagonals (4..7).
+const ASTAR_DI = new Int8Array([1, -1, 0, 0, 1, -1, 1, -1]);
+const ASTAR_DJ = new Int8Array([0, 0, 1, -1, 1, 1, -1, -1]);
+const ASTAR_DA = new Int8Array([0, 0, 0, 0, 0, 1, 0, 1]);
+const ASTAR_DB = new Int8Array([0, 0, 0, 0, 2, 2, 3, 3]);
+
 export class NavGrid {
   constructor(world, bounds, water = []) {
     this.min = bounds.min;
@@ -48,32 +54,39 @@ export class NavGrid {
     const F = [], C = [], B = [], SW = [], SU = [], CR = [], LG = [], OT = [], CELLS = [];
     const hits = [];
     const column = [];
+    const minX = this.min[0], minZ = this.min[1];
     for (let j = 0; j < this.h; j++) {
+      const z = minZ + (j + 0.5) * CELL + 0.0017;
       for (let i = 0; i < this.w; i++) {
         // Sampled a hair off the cell's center, so a center that lands exactly
         // on the line between two boxes (two stair steps) still sees one.
-        let [x, z] = this.cellCenter(i, j);
-        x += 0.0013; z += 0.0017;
+        const x = minX + (i + 0.5) * CELL + 0.0013;
         const k = j * this.w + i;
         column.length = 0;
-        for (const b of world.boxes) {
+        world.overlapping(x - 2e-4, -1e4, z - 2e-4, x + 2e-4, 1e4, z + 2e-4, hits);
+        for (let m = 0; m < hits.length; m++) {
+          const b = hits[m];
           if (x > b.min[0] && x < b.max[0] && z > b.min[2] && z < b.max[2]) column.push(b);
         }
-        column.sort((a, b) => a.max[1] - b.max[1]);
+        if (column.length > 1) column.sort((a, b) => a.max[1] - b.max[1]);
         let surf = null;
         for (const wr of water ?? []) {
           if (x > wr.min[0] && x < wr.max[0] && z > wr.min[1] && z < wr.max[1]) surf = wr.y;
         }
         this.first[k] = F.length;
         let last = -Infinity;
-        for (const c of column) {
+        for (let ci = 0; ci < column.length; ci++) {
+          const c = column[ci];
           const top = c.max[1];
           if (top < last + 1e-3) continue; // same floor as the last one
           // Inside something solid?
-          if (column.some((o) => o.min[1] < top - 1e-3 && o.max[1] > top + 1e-3)) continue;
-          let ceil = 1e9;
-          for (const o of column) if (o.min[1] > top - 1e-3 && o.max[1] > top + 1e-3 && o.min[1] < ceil) ceil = o.min[1];
-          if (ceil - top < CROUCH_ROOM) continue;
+          let inside = false, ceil = 1e9;
+          for (let oi = 0; oi < column.length; oi++) {
+            const o = column[oi];
+            if (o.min[1] < top - 1e-3 && o.max[1] > top + 1e-3) { inside = true; break; }
+            if (o.min[1] > top - 1e-3 && o.max[1] > top + 1e-3 && o.min[1] < ceil) ceil = o.min[1];
+          }
+          if (inside || ceil - top < CROUCH_ROOM) continue;
           last = top;
           const crouch = ceil - top < HEADROOM;
           const swim = surf !== null && top < surf - 1;
@@ -83,7 +96,11 @@ export class NavGrid {
           else {
             world.overlapping(x - r, top + 0.47, z - r, x + r, top + (crouch ? 1.1 : 1.7), z + r, hits);
             blocked = hits.length > 0;
-            if (blocked && !crouch && hits.every((o) => o.max[1] <= top + JUMP_UP)) { blocked = false; ledge = true; }
+            if (blocked && !crouch) {
+              let allLow = true;
+              for (let hi = 0; hi < hits.length; hi++) if (hits[hi].max[1] > top + JUMP_UP) { allLow = false; break; }
+              if (allLow) { blocked = false; ledge = true; }
+            }
           }
           // How high it's clear above this floor across a whole body's width:
           // you can only drop in from above that (through a skylight, not
@@ -91,7 +108,10 @@ export class NavGrid {
           let open = 1e9;
           if (!swim) {
             world.overlapping(x - r, top + 0.47, z - r, x + r, top + 1000, z + r, hits);
-            for (const o of hits) if (o.min[1] >= top + 0.47 - 1e-3 && o.min[1] < open) open = o.min[1];
+            for (let hi = 0; hi < hits.length; hi++) {
+              const o = hits[hi];
+              if (o.min[1] >= top + 0.47 - 1e-3 && o.min[1] < open) open = o.min[1];
+            }
           }
           OT.push(open);
           F.push(top); C.push(ceil); B.push(blocked ? 1 : 0); SW.push(swim ? 1 : 0); SU.push(swim ? surf : 0); CR.push(crouch ? 1 : 0); LG.push(ledge ? 1 : 0); CELLS.push(k);
@@ -209,7 +229,10 @@ export class NavGrid {
   // The node for a point: the floor you'd be standing on at height y (the
   // highest one at most a little above y), or the default floor.
   nodeAt(x, z, y) {
-    const [i, j] = this.cellOf(x, z);
+    let i = Math.floor((x - this.min[0]) / CELL);
+    let j = Math.floor((z - this.min[1]) / CELL);
+    if (i < 0) i = 0; else if (i >= this.w) i = this.w - 1;
+    if (j < 0) j = 0; else if (j >= this.h) j = this.h - 1;
     return this.nodeInCell(j * this.w + i, y);
   }
 
@@ -311,24 +334,33 @@ export class NavGrid {
   // The node a straight walk from node a0 at (ax, az) ends on, or -1.
   walkNode(ax, az, bx, bz, a0) {
     if (a0 < 0) return -1;
-    const d = Math.hypot(bx - ax, bz - az);
+    const dx = bx - ax, dz = bz - az;
+    const d = Math.hypot(dx, dz);
     const steps = Math.ceil(d / (CELL * 0.5));
     let cur = a0;
     if (this.blockedNode[cur]) return -1;
     let prevCell = this.cellIdx[cur];
+    const minX = this.min[0], minZ = this.min[1];
+    const W = this.w, H = this.h, invCell = 1 / CELL;
+    const blocked = this.blockedNode, ledge = this.ledge, swim = this.swim, floor = this.floor;
+    const first = this.first, count = this.count;
     for (let s = 1; s <= steps; s++) {
       const t = s / steps;
-      const [i, j] = this.cellOf(ax + (bx - ax) * t, az + (bz - az) * t);
-      const k = j * this.w + i;
+      let i = Math.floor((ax + dx * t - minX) * invCell);
+      let j = Math.floor((az + dz * t - minZ) * invCell);
+      if (i < 0) i = 0; else if (i >= W) i = W - 1;
+      if (j < 0) j = 0; else if (j >= H) j = H - 1;
+      const k = j * W + i;
       if (k === prevCell) continue;
       // The floor we walk onto: the one we can reach closest in height.
       let next = -1, nd = Infinity;
-      for (let b = this.first[k], e = b + this.count[k]; b < e; b++) {
-        if (this.blockedNode[b] || this.ledge[b] || this.move(cur, b) !== NAV_WALK) continue;
+      const curFloor = floor[cur], curSwim = swim[cur];
+      for (let b = first[k], e = b + count[k]; b < e; b++) {
+        if (blocked[b] || ledge[b] || this.move(cur, b) !== NAV_WALK) continue;
         // A straight line never jumps into the water: A* decides when a
         // swim is worth it.
-        if (this.swim[b] && !this.swim[cur]) continue;
-        const dd = Math.abs(this.floor[b] - this.floor[cur]);
+        if (swim[b] && !curSwim) continue;
+        const dd = Math.abs(floor[b] - curFloor);
         if (dd < nd) { nd = dd; next = b; }
       }
       if (next < 0) return -1;
@@ -373,20 +405,21 @@ export class NavGrid {
     const heap = S.heap;
     heap.clear();
     const blocked = this.blockedNode, swim = this.swim, crouch = this.crouch, first = this.first, count = this.count, cellIdx = this.cellIdx;
+    const floor = this.floor, ceil = this.ceil, openTop = this.openTop, ledge = this.ledge, surf = this.surf;
     const H = this.h;
     const gk = cellIdx[goal], gi = gk % W, gj = (gk / W) | 0;
-    // Octile distance, weighted a little: a tight estimate keeps A* from
-    // flooding big open maps. Paths get string-pulled afterwards anyway.
-    const est = (i, j) => { const dx = Math.abs(i - gi), dz = Math.abs(j - gj); return (dx + dz - 0.5858 * Math.min(dx, dz)) * 1.2; };
-    // Any walkable floor in cell k reachable from node a?
-    const via = (a, k) => {
-      for (let m = first[k], e = m + count[k]; m < e; m++) if (!blocked[m] && this.move(a, m) === NAV_WALK) return true;
-      return false;
-    };
+    const gFloor = floor[goal];
+    // Weighted octile + vertical distance: scales with noise's mean cost so
+    // patch noise still diversifies routes without making A* flood the whole map.
+    const estScale = 1.35 * (noise ? 1 + noise.amt * 0.5 : 1);
+    const noiseAmt = noise ? noise.amt : 0;
+    const noiseSeed = noise ? noise.seed : 0;
     const sk = cellIdx[start];
+    const sdx = Math.abs((sk % W) - gi), sdz = Math.abs(((sk / W) | 0) - gj);
     gScore[start] = 0; came[start] = -1; seen[start] = stamp;
-    heap.push(start, est(sk % W, (sk / W) | 0));
+    heap.push(start, (sdx + sdz - 0.5858 * (sdx < sdz ? sdx : sdz)) * estScale + Math.abs(floor[start] - gFloor) * 1.5);
     let found = false, iter = 0;
+    let ok0 = false, ok1 = false, ok2 = false, ok3 = false;
     while (heap.size && iter++ < this.maxIter) {
       const cur = heap.pop();
       if (cur === goal) { found = true; break; }
@@ -394,20 +427,45 @@ export class NavGrid {
       seen[cur] = closedMark;
       const ck = cellIdx[cur], ci = ck % W, cj = (ck / W) | 0;
       const gc = gScore[cur];
-      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
-        if (!di && !dj) continue;
-        const ni = ci + di, nj = cj + dj;
+      const fa = floor[cur], ca = ceil[cur], swa = swim[cur], cra = crouch[cur], lga = ledge[cur], sua = surf[cur];
+      ok0 = ok1 = ok2 = ok3 = false;
+      for (let dir = 0; dir < 8; dir++) {
+        const diag = dir >= 4;
+        if (diag) {
+          const a = ASTAR_DA[dir] === 0 ? ok0 : ok1;
+          const b = ASTAR_DB[dir] === 2 ? ok2 : ok3;
+          if (!a || !b) continue;
+        }
+        const ni = ci + ASTAR_DI[dir], nj = cj + ASTAR_DJ[dir];
         if (ni < 0 || nj < 0 || ni >= W || nj >= H) continue;
         const nk = nj * W + ni;
-        const diag = di && dj;
-        if (diag && (!via(cur, cj * W + ci + di) || !via(cur, (cj + dj) * W + ci))) continue;
+        let cardWalk = false;
+        let pNoise = -1;
         for (let n = first[nk], e = n + count[nk]; n < e; n++) {
-          if (blocked[n] || seen[n] === closedMark) continue;
-          const mv = this.move(cur, n);
+          if (blocked[n]) continue;
+          // Inline move(cur, n) to avoid method-call & field lookup overhead.
+          const fb = floor[n], up = fb - fa;
+          let mv = NAV_WALK;
+          if (up > MAX_STEP) {
+            if (swa) {
+              if (fb - (sua - 1.5) > CLIMB_OUT) mv = NAV_NONE;
+            } else if (up > JUMP_UP || cra || crouch[n] || swim[n] || ca < fb + HEADROOM) {
+              mv = NAV_NONE;
+            } else {
+              mv = NAV_JUMP;
+            }
+          } else if (up < -MAX_STEP) {
+            if (ceil[n] < fa + 1.15 || openTop[n] < fa + 1) mv = NAV_NONE;
+          } else if (lga && ledge[n]) {
+            mv = NAV_NONE;
+          }
           if (!mv) continue;
+          if (!diag && mv === NAV_WALK) cardWalk = true;
+          if (seen[n] === closedMark) continue;
           if (mv === NAV_JUMP && (diag || walkOnly)) continue;
           if (walkOnly && crouch[n]) continue;
-          let c = (swim[n] ? SWIM_COST : crouch[n] ? CROUCH_COST : 1) + (noise ? noise.amt * patchNoise(ni, nj, noise.seed) : 0);
+          if (noiseAmt && pNoise < 0) pNoise = noiseAmt * patchNoise(ni, nj, noiseSeed);
+          let c = (swim[n] ? SWIM_COST : crouch[n] ? CROUCH_COST : 1) + (noiseAmt ? pNoise : 0);
           if (diag) c *= 1.4142;
           if (mv === NAV_JUMP) c += JUMP_COST;
           const g = gc + c;
@@ -415,8 +473,17 @@ export class NavGrid {
             seen[n] = stamp;
             gScore[n] = g;
             came[n] = cur;
-            heap.push(n, g + est(ni, nj));
+            const dx = ni > gi ? ni - gi : gi - ni;
+            const dz = nj > gj ? nj - gj : gj - nj;
+            const h = (dx + dz - 0.5858 * (dx < dz ? dx : dz)) * estScale + Math.abs(fb - gFloor) * 1.5;
+            heap.push(n, g + h);
           }
+        }
+        if (cardWalk) {
+          if (dir === 0) ok0 = true;
+          else if (dir === 1) ok1 = true;
+          else if (dir === 2) ok2 = true;
+          else if (dir === 3) ok3 = true;
         }
       }
     }
@@ -433,6 +500,7 @@ export class NavGrid {
       const [x, z] = this.nodeCenter(goal);
       return [[x, z, this.floor[goal], crouch[goal] ? WP_CROUCH : 0]];
     }
+    const minX = this.min[0], minZ = this.min[1];
     while (k < nodes.length) {
       // The furthest node we can reach in a straight walk without passing a
       // jump or a change between crawling and walking.
@@ -442,12 +510,16 @@ export class NavGrid {
       let far = k;
       if (this.move(nodes[k - 1], nodes[k]) === NAV_WALK) {
         for (let m = limit; m > k; m--) {
-          const [mx, mz] = this.nodeCenter(nodes[m]);
+          const mk = cellIdx[nodes[m]];
+          const mx = minX + ((mk % W) + 0.5) * CELL;
+          const mz = minZ + (((mk / W) | 0) + 0.5) * CELL;
           if (this.walkNode(anchorX, anchorZ, mx, mz, anchorNode) === nodes[m]) { far = m; break; }
         }
       }
       const node = nodes[far];
-      const [x, z] = this.nodeCenter(node);
+      const nk = cellIdx[node];
+      const x = minX + ((nk % W) + 0.5) * CELL;
+      const z = minZ + (((nk / W) | 0) + 0.5) * CELL;
       let flags = crouch[node] ? WP_CROUCH : 0;
       if (this.move(nodes[far - 1], node) === NAV_JUMP) flags |= WP_JUMP;
       out.push([x, z, this.floor[node], flags]);

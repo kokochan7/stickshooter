@@ -231,7 +231,7 @@ weaponsBox.addEventListener('change', () => {
 // Practice bots. In FFA everyone (bots included) fights everyone. In Teams the
 // bots are dealt Blue first so the player, who joins Red, evens the sides.
 function setupBots(restart = true) {
-  for (const id of brains.keys()) { game.removePlayer(id); view.removeView(id); }
+  for (const [id, b] of brains) { b.dispose(); game.removePlayer(id); view.removeView(id); }
   brains.clear();
   view.clearCorpses();
   game.setMode(settings.mode);
@@ -255,6 +255,7 @@ function addBot(team = game.defaultTeam()) {
 function removeBot() {
   const id = [...brains.keys()].pop();
   if (id == null) return;
+  brains.get(id)?.dispose();
   brains.delete(id);
   game.removePlayer(id);
   view.removeView(id);
@@ -480,6 +481,7 @@ function startPlaying() {
 }
 
 function clearPlayers() {
+  for (const b of brains.values()) b.dispose();
   for (const p of [...game.players]) { game.removePlayer(p.id); view.removeView(p.id); }
   brains.clear();
   view.clearCorpses();
