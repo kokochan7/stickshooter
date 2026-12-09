@@ -2268,7 +2268,7 @@ function netFrame(dt) {
   for (let i = timers.length - 1; i >= 0; i--) if (game.time >= timers[i].t) { timers[i].fn(); timers.splice(i, 1); }
   if (net?.ready) {
     hud.ping(net.rtt);
-    hud.room(game.mode, game.players.filter((p) => !p.isBot).length, game.weaponRule(), net.region);
+    hud.room(game.mode, game.players.filter((p) => !p.isBot).length);
   }
 }
 

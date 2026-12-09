@@ -1,11 +1,11 @@
 // DOM HUD, buy menu, scoreboard and settings.
 import * as THREE from 'three';
-import { WEAPONS, SHOP_ORDER, GEAR, EQUIPMENT, NADE_SLOTS, WEAPON_FILTERS, teamCanBuy } from '../sim/weapons.js';
+import { WEAPONS, SHOP_ORDER, GEAR, EQUIPMENT, NADE_SLOTS, teamCanBuy } from '../sim/weapons.js';
 import { buildGun } from './gunModels.js';
 import { DEFAULT_BINDS, BIND_LABELS, keyName } from './input.js';
 import { MAX_BOTS } from '../sim/admin.js';
 import { GG_LADDER, ggRank } from '../sim/gungame.js';
-import { DEFAULT_REGION, REGION_MAP, cleanRegion } from '../net/protocol.js';
+import { DEFAULT_REGION, cleanRegion } from '../net/protocol.js';
 import { FFA_KILL_LIMIT, TEAM_KILL_LIMIT, ROUND_WIN_LIMIT, WIN_LIMIT_RANGE } from '../sim/constants.js';
 
 const $ = (id) => document.getElementById(id);
@@ -248,22 +248,20 @@ export class Hud {
     addEventListener('resize', fitUi);
   }
 
-  // Shown under the FPS counter while online.
+  // Shown in the top-left telemetry pill while online.
   ping(ms) {
     const v = ms === null ? null : Math.round(ms);
     if (this.last.ping === v) return;
     this.last.ping = v;
     this.net.classList.toggle('hidden', v === null);
     if (v === null) return;
-    this.net.textContent = `${v} ms PING`;
+    this.net.textContent = `${v} ms`;
     this.net.className = v < 70 ? 'good' : v < 140 ? 'ok' : 'bad';
   }
 
-  // Mode, region and head count of the online room, above the ping.
-  room(mode, players = 0, filter = 'all', region = null) {
-    const tag = filter && filter !== 'all' ? ` · ${WEAPON_FILTERS[filter]?.label.toUpperCase() ?? ''}` : '';
-    const reg = region && REGION_MAP[region] ? ` · ${REGION_MAP[region].short}` : '';
-    const text = mode ? `${mode === 'teams' ? 'TEAMS' : mode === 'gungame' ? 'GUN GAME' : 'FFA'}${tag}${reg} · ${players} ONLINE` : '';
+  // Head count of the online room (no mode or region clutter).
+  room(mode, players = 0) {
+    const text = mode ? `${players} ONLINE` : '';
     if (this.last.room === text) return;
     this.last.room = text;
     this.roomInfo.textContent = text;
