@@ -11,7 +11,7 @@
 //   spread lands in the same place on both;
 // - hits and kills come from server events, so the server decides every hit
 //   (with lag compensation, see worker/room.js).
-import { SEND_EVERY, INTERP_DELAY, MAX_INTERP_DELAY, DEFAULT_ROOM, PROTOCOL_VERSION, cleanChat } from './protocol.js';
+import { SEND_EVERY, INTERP_DELAY, MAX_INTERP_DELAY, DEFAULT_ROOM, PROTOCOL_VERSION, cleanChat, cleanName } from './protocol.js';
 import { applyObjectiveInfo } from '../sim/objective.js';
 import { TICK_DT } from '../sim/constants.js';
 import { emptyWeapons } from '../sim/game.js';
@@ -100,6 +100,7 @@ export class OnlineSession {
   // onChat({ id, name, team, text }) gets room chat broadcasts.
   constructor(game, { url, name, map, weaponFilter = 'all', winLimit = null, onWelcome, onClose, onRemove, onMap, onAdmin, onChat }) {
     this.game = game;
+    this.name = cleanName(name);
     this.onMap = onMap;
     this.onAdmin = onAdmin;
     this.onChat = onChat;
@@ -132,7 +133,7 @@ export class OnlineSession {
     this.posError = [0, 0, 0];
 
     this.ws = new WebSocket(url);
-    this.ws.onopen = () => this.send({ t: 'hello', v: PROTOCOL_VERSION, name, map, weapons: weaponFilter, winLimit });
+    this.ws.onopen = () => this.send({ t: 'hello', v: PROTOCOL_VERSION, name: this.name, map, weapons: weaponFilter, winLimit });
     this.ws.onmessage = (e) => this.receive(JSON.parse(e.data));
     this.ws.onclose = (e) => this.finish(e.reason || (this.myId ? 'Disconnected' : 'Could not reach the server'));
     this.pinger = setInterval(() => this.send({ t: 'ping', c: performance.now() }), PING_EVERY);
@@ -147,6 +148,14 @@ export class OnlineSession {
   sendChat(text) {
     const clean = cleanChat(text);
     if (clean) this.send({ t: 'chat', text: clean });
+  }
+
+  setName(name) {
+    const clean = cleanName(name);
+    if (clean === this.name) return;
+    this.name = clean;
+    if (this.me) this.me.name = clean;
+    this.send({ t: 'name', name: clean });
   }
 
   close() {

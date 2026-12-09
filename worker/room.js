@@ -299,6 +299,8 @@ export class GameRoom extends DurableObject {
       this.syncRegistry();
     } else if (msg.t === 'cmds' && c.player && Array.isArray(msg.cmds)) {
       enqueueCmds(c, msg);
+    } else if (msg.t === 'name' && c.player) {
+      c.player.name = cleanName(msg.name);
     } else if (msg.t === 'chat' && c.player) {
       this.chat(c, msg);
     } else if (msg.t === 'admin' && c.player) {

@@ -12,6 +12,7 @@
 //                                               compensation uses for the shots in that cmd)
 //   { t: 'ping', c }
 //   { t: 'admin', key, line, login }           admin console command; key = the ADMIN_KEY secret
+//   { t: 'name', name }                        update the player's display name live in the room
 //   { t: 'chat', text }                        in-game chat message (sanitized & broadcast by server)
 // server -> client
 //   { t: 'welcome', id, mode, map, weapons, time, tickRate, snapEvery }
@@ -28,8 +29,8 @@
 //   { t: 'map', map }  an admin changed the map (the match restarts on it)
 //   (an outdated client is closed with code 4002 and a "refresh" reason)
 
-export const GAME_VERSION = '2.7';
-export const PROTOCOL_VERSION = 27; // 27: in-game chat (26: 120 Hz tick rate + customizable winLimit) (25: M4A1 silencer) (24: high-latency/jitter netcode fixes) (23: Depot removed) (22: shootable hostages)
+export const GAME_VERSION = '2.8';
+export const PROTOCOL_VERSION = 28; // 28: live online name sync (27: in-game chat) (26: 120 Hz tick rate + customizable winLimit) (25: M4A1 silencer) (24: high-latency/jitter netcode fixes) (23: Depot removed) (22: shootable hostages)
 export const CHAT_MAX_LEN = 120;
 export function cleanChat(text) {
   return String(text ?? '')

@@ -29,7 +29,7 @@ import { TouchControls, isTouchDevice } from './client/touch.js';
 import { Spectator, SPEC_LABELS, worldBounds } from './client/spectator.js';
 import { Hud, BuyMenu, SettingsPanel, loadSettings, saveSettings, renderGunIcons } from './client/hud.js';
 import { OnlineSession, roomUrl, fetchServers, createServer, pingRegion } from './net/online.js';
-import { GAME_VERSION, CHAT_MAX_LEN, cleanChat, REGIONS, REGION_MAP, roomMode, roomRegion, cleanRegion } from './net/protocol.js';
+import { GAME_VERSION, CHAT_MAX_LEN, cleanChat, cleanName, REGIONS, REGION_MAP, roomMode, roomRegion, cleanRegion } from './net/protocol.js';
 
 const $ = (id) => document.getElementById(id);
 const DEG = Math.PI / 180;
@@ -228,7 +228,11 @@ function onSettingChange(k) {
   if (k === 'music') music.set({ level: settings.music });
   if (k === 'maxFps') nextRenderAt = 0;
   if (k === 'binds') renderControls();
-  if (k === 'name' && me) me.name = settings.name;
+  if (k === 'name') {
+    const clean = cleanName(settings.name);
+    if (me) me.name = clean;
+    net?.setName(clean);
+  }
   if (mode !== 'menu' && !net) {
     if (k === 'bots' || k === 'mode' || k === 'weaponFilter' || k === 'winLimit') setupBots();
     if (k === 'difficulty') for (const b of brains.values()) b.setDifficulty(settings.difficulty);
