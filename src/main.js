@@ -87,7 +87,13 @@ const { icons, glyphs } = renderGunIcons(view.renderer);
 hud.glyphs = glyphs;
 const buyMenu = new BuyMenu(icons, (item) => pendingActions.push({ type: 'buy', item }));
 const settingsPanel = new SettingsPanel(settings, onSettingChange);
-// Explosion rumble offset (decays back to 0); gun recoil punch applies directly like CS 1.6.
+// Smooth CS 1.6 visual camera kick: eases into 55% of viewpunch over 40 ms so
+// shots roll the screen smoothly instead of violently snapping on one tick,
+// while bullets keep the exact CS 1.6 (aim + 2 * punch) spray pattern.
+const CAM_PUNCH_SCALE = 0.55;
+const CAM_PUNCH_EASE = 0.04;
+let camPunchP = 0, camPunchY = 0;
+// Explosion rumble offset (decays back to 0 independently of weapon recoil).
 let shakeP = 0, shakeY = 0;
 let curFov = settings.fov;
 let chaseDist = 2.6;
@@ -1895,7 +1901,7 @@ function updateView(dt, alpha) {
   let fov = settings.fov;
   let showVm = false;
   let punchP = 0, punchY = 0;
-  if (!(me && me.alive)) { shakeP = 0; shakeY = 0; }
+  if (!(me && me.alive)) { shakeP = 0; shakeY = 0; camPunchP = 0; camPunchY = 0; }
   const specOn = !!me && !me.alive && mode !== 'menu' && specActive();
   const specT = specOn && spec.mode !== 'free' ? spectateTarget() : null;
   if (me && me.alive && mode !== 'menu') {
@@ -1908,10 +1914,13 @@ function updateView(dt, alpha) {
     const pz = lerp(me.prevPos[2], me.pos[2], alpha) + (err ? err[2] : 0);
     punchP = lerp(me.prevPunch[0], me.punch[0], alpha) * DEG;
     punchY = lerp(me.prevPunch[1], me.punch[1], alpha) * DEG;
+    const punchEase = 1 - Math.exp(-dt / CAM_PUNCH_EASE);
+    camPunchP += (punchP * CAM_PUNCH_SCALE - camPunchP) * punchEase;
+    camPunchY += (punchY * CAM_PUNCH_SCALE - camPunchY) * punchEase;
     const shakeDecay = Math.exp(-dt * 12);
     shakeP *= shakeDecay;
     shakeY *= shakeDecay;
-    cam.rotation.set(input.pitch + punchP + shakeP, input.yaw + punchY + shakeY, 0);
+    cam.rotation.set(input.pitch + camPunchP + shakeP, input.yaw + camPunchY + shakeY, 0);
     cam.position.set(px, py, pz);
     const def = game.activeDef(me);
     if (def?.zoomLevels && me.zoom > 0) {
@@ -1949,8 +1958,8 @@ function updateView(dt, alpha) {
     cam.position.set(ex, ey, ez);
     // Their recoil kicks the view too (bots carry it; online others don't).
     if (t.punch && t.prevPunch) {
-      punchP = lerp(t.prevPunch[0], t.punch[0], alpha) * DEG;
-      punchY = lerp(t.prevPunch[1], t.punch[1], alpha) * DEG;
+      punchP = lerp(t.prevPunch[0], t.punch[0], alpha) * DEG * CAM_PUNCH_SCALE;
+      punchY = lerp(t.prevPunch[1], t.punch[1], alpha) * DEG * CAM_PUNCH_SCALE;
     }
     cam.rotation.set(t.pitch + punchP, t.yaw + punchY, 0);
     const def = game.activeDef(t);
