@@ -15,6 +15,7 @@ export const DEFAULT_SETTINGS = {
   sensitivity: 3,
   fov: 74,
   volume: 0.6,
+  voiceVolume: 1,
   music: 0.5,
   // Crosshair, CS 1.6 style. Lengths are in screen pixels.
   // Green (style.css), length 9, gap 3, thickness 2, dot, outline, static.
@@ -77,6 +78,7 @@ export function loadSettings() {
     s.sensitivity = clamp(+s.sensitivity || DEFAULT_SETTINGS.sensitivity, ...SENS_RANGE);
     s.fov = clamp(+s.fov || DEFAULT_SETTINGS.fov, ...FOV_RANGE);
     s.maxFps = clamp(Math.round(+s.maxFps) || DEFAULT_SETTINGS.maxFps, ...FPS_RANGE);
+    s.voiceVolume = Number.isFinite(+s.voiceVolume) ? clamp(+s.voiceVolume, 0, 1) : DEFAULT_SETTINGS.voiceVolume;
     s.touchSens = clamp(+s.touchSens || DEFAULT_SETTINGS.touchSens, 0.3, 3);
     s.binds = { ...DEFAULT_BINDS, ...(saved.binds ?? {}) };
     delete s.binds.thirdPerson; // third person was removed
@@ -828,6 +830,7 @@ export class SettingsPanel {
         ['fov', 'Field of view', 'range', ...FOV_RANGE, 1, FOV_SHOWN_OFFSET],
         ['maxFps', 'Max FPS', 'range', ...FPS_RANGE, 1],
         ['volume', 'Volume', 'range', 0, 1, 0.05],
+        ['voiceVolume', 'Voice volume', 'range', 0, 1, 0.05],
         ['music', 'Menu music', 'range', 0, 1, 0.05],
         ['touchSens', 'Touch look speed', 'range', 0.3, 3, 0.05],
         ['showFps', 'Show FPS', 'check'],

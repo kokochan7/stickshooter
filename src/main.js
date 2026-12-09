@@ -23,6 +23,7 @@ import { MAP_LIST, MAP_TYPE_LABEL, MAPS, getMap } from './maps/index.js';
 import { GG_LADDER, GG_LAST, ggWeapon, ggRank } from './sim/gungame.js';
 import { GameView } from './client/scene.js';
 import { Audio, RELOAD_SOUNDS, SHELL_SOUNDS, RELOADED_SOUNDS, DEPLOY_SOUNDS, BUY_SOUNDS, STEP_SOUNDS, speak } from './client/audio.js';
+import { VoiceChat } from './client/voice.js';
 import { Input, keyName } from './client/input.js';
 import { MenuMusic } from './client/music.js';
 import { TouchControls, isTouchDevice } from './client/touch.js';
@@ -45,6 +46,38 @@ const view = new GameView(canvas, game.map, game.world, settings);
 const audio = new Audio();
 audio.setVolume(settings.volume);
 audio.setSfx(false); // main menu: music only, no background gunfire
+const voiceHudEl = $('voice-hud');
+const MIC_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a1 1 0 1 1 2 0 7 7 0 0 1-6 6.92V20h3a1 1 0 1 1 0 2H8a1 1 0 1 1 0-2h3v-2.08A7 7 0 0 1 5 11a1 1 0 1 1 2 0 5 5 0 0 0 10 0z"/></svg>';
+let lastVoiceKey = '';
+function renderVoiceHud() {
+  const st = voice.hudState();
+  const rows = [];
+  if (st.self.state === 'talking') {
+    const pct = Math.max(14, Math.min(100, Math.round(st.self.level * 100)));
+    rows.push(`<div class="voice-pill self">${MIC_ICON}<span>TALKING</span><span class="v-bar"><i style="width:${pct}%"></i></span></div>`);
+  } else if (st.self.state === 'requesting') {
+    rows.push(`<div class="voice-pill self">${MIC_ICON}<span>ALLOW MIC…</span></div>`);
+  } else if (st.self.state === 'denied') {
+    rows.push(`<div class="voice-pill denied">${MIC_ICON}<span>MIC BLOCKED</span></div>`);
+  }
+  for (const sp of st.others) {
+    const p = game.getPlayer(sp.pid);
+    if (!p) continue;
+    const teamCls = p.team === 'red' ? 'team-red' : p.team === 'blue' ? 'team-blue' : 'team-ffa';
+    const pct = Math.max(14, Math.min(100, Math.round(sp.level * 100)));
+    rows.push(`<div class="voice-pill">${MIC_ICON}<span class="v-name ${teamCls}">${escapeHtml(p.name)}</span><span class="v-bar"><i style="width:${pct}%"></i></span></div>`);
+  }
+  const html = rows.join('');
+  if (html !== lastVoiceKey) {
+    lastVoiceKey = html;
+    voiceHudEl.innerHTML = html;
+  }
+}
+const voice = new VoiceChat(audio, {
+  onSend: (bytes) => net?.sendVoice(bytes),
+  onState: () => renderVoiceHud(),
+});
+voice.setVolume(settings.voiceVolume);
 const music = new MenuMusic(audio);
 music.set({ level: settings.music });
 const input = new Input(canvas, settings);
@@ -225,6 +258,7 @@ function removeBot() {
 
 function onSettingChange(k) {
   if (k === 'volume') audio.setVolume(settings.volume);
+  if (k === 'voiceVolume') voice.setVolume(settings.voiceVolume);
   if (k === 'music') music.set({ level: settings.music });
   if (k === 'maxFps') nextRenderAt = 0;
   if (k === 'binds') renderControls();
@@ -395,9 +429,10 @@ function renderControls() {
   const b = settings.binds;
   const teamHint = settings.mode === 'teams' ? ` &nbsp;·&nbsp; ${keyName(b.switchTeam)} — switch team` : '';
   const weapons = `${keyName(b.primary)}/${keyName(b.secondary)}/${keyName(b.melee)}/${keyName(b.grenade)}/${keyName(b.bomb)}/${keyName(b.lastWeapon)} — weapons`;
+  const comm = `Enter — chat &nbsp;·&nbsp; ${keyName(b.voice)} — voice`;
   $('hint').innerHTML = settings.mode === 'gungame'
-    ? `Gun Game: each kill gives you the next gun · knife kills steal a level &nbsp;·&nbsp; ${weapons} &nbsp;·&nbsp; Enter — chat`
-    : `${keyName(b.buy)} — buy menu &nbsp;·&nbsp; ${weapons} &nbsp;·&nbsp; ${keyName(b.drop)} — drop / pick up${teamHint} &nbsp;·&nbsp; Enter — chat`;
+    ? `Gun Game: each kill gives you the next gun · knife kills steal a level &nbsp;·&nbsp; ${weapons} &nbsp;·&nbsp; ${comm}`
+    : `${keyName(b.buy)} — buy menu &nbsp;·&nbsp; ${weapons} &nbsp;·&nbsp; ${keyName(b.drop)} — drop / pick up${teamHint} &nbsp;·&nbsp; ${comm}`;
 }
 renderControls();
 
@@ -453,6 +488,8 @@ function showMenu(status = '') {
   setConsole(false);
   setChat(false);
   clearChat();
+  voice.setTalking(false);
+  voice.clearSpeakers();
   input.inMatch = false;
   touch?.show(false);
   audio.setSfx(false);
@@ -490,6 +527,8 @@ function connectRoom(room, { map = settings.map, weaponFilter = settings.weaponF
   }
   clearPlayers();
   clearChat();
+  voice.setTalking(false);
+  voice.clearSpeakers();
   acc = 0;
   net = new OnlineSession(game, {
     url: roomUrl(room),
@@ -511,10 +550,13 @@ function connectRoom(room, { map = settings.map, weaponFilter = settings.weaponF
     onRemove: (id) => { view.removeView(id); stepState.delete(id); },
     onAdmin: (msg) => onAdminReply(msg),
     onChat: (msg) => addChatMessage(msg),
+    onVoice: (buf) => voice.receive(buf),
   });
 }
 
 function leaveOnline(status = '') {
+  voice.setTalking(false);
+  voice.clearSpeakers();
   net?.close();
   net = null;
   clearPlayers();
@@ -907,6 +949,7 @@ function pauseGame() {
   if (buyMenu.open) setBuyMenu(false);
   setConsole(false);
   setChat(false);
+  voice.setTalking(false);
   touch?.reset();
   // We release the mouse ourselves, which also lets us take it back on the
   // next Esc without a click (browsers allow that after exitPointerLock).
@@ -1035,6 +1078,7 @@ input.on('key', (code) => {
   else if (code === b.switchTeam) switchTeam();
   else if (code === b.drop && !buyMenu.open) dropOrPickup();
   else if (code === b.scores) showScoreboard(true);
+  else if (code === b.voice) voice.setTalking(true);
   else if (code === b.jump && !buyMenu.open) spectateButton('jump');
   else if (code === b.use && !buyMenu.open) spectateButton('use');
 });
@@ -1045,7 +1089,9 @@ input.on('mouse', (button) => {
 });
 input.on('keyup', (code) => {
   if (code === settings.binds.scores && scoresForced === null) showScoreboard(false);
+  if (code === settings.binds.voice) voice.setTalking(false);
 });
+input.on('blur', () => voice.setTalking(false));
 
 // The bomb carrier is marked only for Red, who can see it in CS too.
 function showScoreboard(show, title = '') {
@@ -1133,7 +1179,10 @@ function consolePrint(lines, cls = '') {
 function setConsole(open) {
   if (open && (mode !== 'playing' || TOUCH)) return;
   if (consoleOpen === open) return;
-  if (open && chatOpen) setChat(false);
+  if (open) {
+    if (chatOpen) setChat(false);
+    voice.setTalking(false);
+  }
   consoleOpen = open;
   consoleEl.classList.toggle('hidden', !open);
   input.typing = open ? 'console' : (chatOpen ? 'chat' : false);
@@ -1271,6 +1320,7 @@ function sendChatMessage(text) {
 function setChat(open) {
   if (open && (mode !== 'playing' || consoleOpen || buyMenu.open)) return;
   if (chatOpen === open) return;
+  if (open) voice.setTalking(false);
   chatOpen = open;
   chatEl.classList.toggle('open', open);
   chatRow.classList.toggle('hidden', !open);
@@ -1853,7 +1903,8 @@ function updateView(dt, alpha) {
     const eye = STAND_EYE + (DUCK_EYE - STAND_EYE) * duck;
     const err = net ? net.posError : null;
     const px = lerp(me.prevPos[0], me.pos[0], alpha) + (err ? err[0] : 0);
-    const py = lerp(me.prevPos[1], me.pos[1], alpha) - me.stepOffset + eye + (err ? err[1] : 0);
+    const step = lerp(me.prevStepOffset ?? me.stepOffset, me.stepOffset, alpha);
+    const py = lerp(me.prevPos[1], me.pos[1], alpha) - step + eye + (err ? err[1] : 0);
     const pz = lerp(me.prevPos[2], me.pos[2], alpha) + (err ? err[2] : 0);
     punchP = lerp(me.prevPunch[0], me.punch[0], alpha) * DEG;
     punchY = lerp(me.prevPunch[1], me.punch[1], alpha) * DEG;
@@ -1892,7 +1943,8 @@ function updateView(dt, alpha) {
     const t = specT;
     const duck = lerp(t.prevDuck ?? t.duckAmount ?? 0, t.duckAmount ?? 0, alpha);
     const ex = lerp(t.prevPos[0], t.pos[0], alpha);
-    const ey = lerp(t.prevPos[1], t.pos[1], alpha) - (t.stepOffset ?? 0) + STAND_EYE + (DUCK_EYE - STAND_EYE) * duck;
+    const tStep = lerp(t.prevStepOffset ?? t.stepOffset ?? 0, t.stepOffset ?? 0, alpha);
+    const ey = lerp(t.prevPos[1], t.pos[1], alpha) - tStep + STAND_EYE + (DUCK_EYE - STAND_EYE) * duck;
     const ez = lerp(t.prevPos[2], t.pos[2], alpha);
     cam.position.set(ex, ey, ez);
     // Their recoil kicks the view too (bots carry it; online others don't).
@@ -1981,6 +2033,7 @@ function updateView(dt, alpha) {
   view.effects.update(dt);
 
   // HUD.
+  if (lastVoiceKey || voice.talking || voice.speakers.size) renderVoiceHud();
   if (me && mode !== 'menu') {
     const def = game.activeDef(me);
     const w = game.activeWeapon(me);

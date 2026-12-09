@@ -462,6 +462,36 @@ body.touch .pause-hint { display: none; }
 #chat-input::placeholder { color: rgba(255, 255, 255, .42); }
 body.touch #chat { bottom: 96px; max-width: 340px; }
 
+/* ---------- Voice chat speaking indicators (K to talk) ---------- */
+#voice-hud {
+  position: absolute; right: 18px; bottom: 96px;
+  display: flex; flex-direction: column; align-items: flex-end; gap: 6px;
+  pointer-events: none; z-index: 6;
+}
+#voice-hud:empty { display: none; }
+.voice-pill {
+  display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px;
+  background: rgba(11, 15, 22, .8); backdrop-filter: blur(8px);
+  border: 1px solid rgba(90, 255, 120, .35); box-shadow: 0 6px 18px rgba(0, 0, 0, .34);
+  font: 800 12.5px/1 var(--body); letter-spacing: .5px; color: #f2f6fc;
+  animation: chatIn .14s ease-out;
+}
+.voice-pill.self { border-color: rgba(90, 255, 120, .7); background: rgba(12, 26, 20, .86); }
+.voice-pill.denied { border-color: rgba(255, 96, 104, .7); color: #ff9c9c; }
+.voice-pill svg { width: 15px; height: 15px; fill: #5aff78; flex: none; }
+.voice-pill.denied svg { fill: #ff6b70; }
+.voice-pill .v-name.team-red { color: #ff7a7e; }
+.voice-pill .v-name.team-blue { color: #7ab0ff; }
+.voice-pill .v-name.team-ffa { color: #ffd23f; }
+.voice-pill .v-bar {
+  width: 38px; height: 5px; border-radius: 999px; background: rgba(255, 255, 255, .14); overflow: hidden;
+}
+.voice-pill .v-bar i {
+  display: block; height: 100%; width: 15%; border-radius: inherit;
+  background: #5aff78; box-shadow: 0 0 8px #5aff78; transition: width 60ms linear;
+}
+body.touch #voice-hud { bottom: auto; top: 94px; }
+
 /* ---------- In-match HUD: modern dark-glass tactical layout ---------- */
 #hud {
   --hud: #5aff78;

@@ -98,12 +98,14 @@ export class OnlineSession {
   // onMap(mapId) runs before onWelcome when the room plays another map.
   // onAdmin({ ok, lines, auth }) gets admin console replies.
   // onChat({ id, name, team, text }) gets room chat broadcasts.
-  constructor(game, { url, name, map, weaponFilter = 'all', winLimit = null, onWelcome, onClose, onRemove, onMap, onAdmin, onChat }) {
+  // onVoice(arrayBuffer) gets binary voice frames from other players.
+  constructor(game, { url, name, map, weaponFilter = 'all', winLimit = null, onWelcome, onClose, onRemove, onMap, onAdmin, onChat, onVoice }) {
     this.game = game;
     this.name = cleanName(name);
     this.onMap = onMap;
     this.onAdmin = onAdmin;
     this.onChat = onChat;
+    this.onVoice = onVoice;
     this.onWelcome = onWelcome;
     this.onClose = onClose;
     this.onRemove = onRemove; // (playerId) => void, to drop its view
@@ -133,8 +135,12 @@ export class OnlineSession {
     this.posError = [0, 0, 0];
 
     this.ws = new WebSocket(url);
+    this.ws.binaryType = 'arraybuffer';
     this.ws.onopen = () => this.send({ t: 'hello', v: PROTOCOL_VERSION, name: this.name, map, weapons: weaponFilter, winLimit });
-    this.ws.onmessage = (e) => this.receive(JSON.parse(e.data));
+    this.ws.onmessage = (e) => {
+      if (e.data instanceof ArrayBuffer) { this.onVoice?.(e.data); return; }
+      this.receive(JSON.parse(e.data));
+    };
     this.ws.onclose = (e) => this.finish(e.reason || (this.myId ? 'Disconnected' : 'Could not reach the server'));
     this.pinger = setInterval(() => this.send({ t: 'ping', c: performance.now() }), PING_EVERY);
   }
@@ -143,6 +149,10 @@ export class OnlineSession {
 
   send(msg) {
     if (this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));
+  }
+
+  sendVoice(bytes) {
+    if (this.ws.readyState === WebSocket.OPEN && bytes) this.ws.send(bytes);
   }
 
   sendChat(text) {
@@ -309,9 +319,12 @@ export class OnlineSession {
       const oldPos = wasReady ? [me.pos[0], me.pos[1], me.pos[2]] : null;
       const oldLife = me.life;
       const savedStep = me.stepOffset;
+      const savedPrevStep = me.prevStepOffset ?? me.stepOffset;
+      const savedPrevY = me.prevPos[1];
       this.me = me;
       Object.assign(me, msg.me);
       me.stepOffset = savedStep;
+      me.prevStepOffset = savedPrevStep;
       this.pending = this.pending.filter((c) => c.seq > msg.ack);
       // The snapshot is the state right after the acked cmd ran at ackTime
       // (or msg.time when caught up); each later cmd runs one tick after.
@@ -326,9 +339,13 @@ export class OnlineSession {
       }
       g.time = savedTime;
       me.stepOffset = savedStep;
+      me.prevStepOffset = savedPrevStep;
+      me.prevPos[1] = savedPrevY;
       this.predTime = t;
       if (!wasReady) {
         me.prevPos = [...me.pos];
+        me.stepOffset = 0;
+        me.prevStepOffset = 0;
         this.posError = [0, 0, 0];
         this.onWelcome?.(me);
       } else if (me.alive && me.life === oldLife) {
@@ -348,10 +365,14 @@ export class OnlineSession {
           }
         } else if (err >= 2.5) {
           me.prevPos = [...me.pos];
+          me.stepOffset = 0;
+          me.prevStepOffset = 0;
           this.posError = [0, 0, 0];
         }
       } else {
         me.prevPos = [...me.pos];
+        me.stepOffset = 0;
+        me.prevStepOffset = 0;
         this.posError = [0, 0, 0];
       }
     }
@@ -402,6 +423,7 @@ export class OnlineSession {
     me.prevPos[0] = me.pos[0]; me.prevPos[1] = me.pos[1]; me.prevPos[2] = me.pos[2];
     me.prevPunch[0] = me.punch[0]; me.prevPunch[1] = me.punch[1];
     me.prevDuck = me.duckAmount;
+    me.prevStepOffset = me.stepOffset;
     this.predTime += TICK_DT;
     if (me.alive) {
       const savedTime = this.game.time;

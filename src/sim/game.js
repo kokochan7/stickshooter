@@ -200,7 +200,7 @@ export class Game {
       alive: false, respawnAt: this.time + (isBot ? 0.5 + this.rand() * 1.5 : 0),
       pos: [0, 0, 0], prevPos: [0, 0, 0], vel: [0, 0, 0],
       yaw: 0, pitch: 0, onGround: true, ducked: false, duckAmount: 0, prevDuck: 0,
-      stepOffset: 0, stamina: 0, jumpHeld: false,
+      stepOffset: 0, prevStepOffset: 0, stamina: 0, jumpHeld: false,
       health: MAX_HEALTH, armor: 0, helmet: false,
       money: START_MONEY, kills: 0, deaths: 0, headshots: 0,
       weapons: emptyWeapons(), active: 'secondary', lastActive: 'primary',
@@ -433,7 +433,8 @@ export class Game {
     // money streak and the multi-kill chain.
     p.roundKills = 0;
     p.multi = 0;
-    p.ducked = false; p.duckAmount = 0; p.onGround = true;
+    p.ducked = false; p.duckAmount = 0; p.prevDuck = 0; p.onGround = true;
+    p.stepOffset = 0; p.prevStepOffset = 0;
     if (this.mode === 'gungame') {
       p.armor = 100; p.helmet = true; p.defuser = false;
       this.ggArm(p);
@@ -718,6 +719,7 @@ export class Game {
       p.prevPos[0] = p.pos[0]; p.prevPos[1] = p.pos[1]; p.prevPos[2] = p.pos[2];
       p.prevPunch[0] = p.punch[0]; p.prevPunch[1] = p.punch[1];
       p.prevDuck = p.duckAmount;
+      p.prevStepOffset = p.stepOffset;
 
       const entry = cmds.has(p.id) ? cmds.get(p.id) : emptyCmd();
       if (entry === null) {
@@ -788,7 +790,8 @@ export class Game {
     if (this.inWater(p)) speed *= WATER_SPEED_MUL;
     movePlayer(this.world, p, cmd, dt, speed * U, this.waterSurface(p.pos[0], p.pos[2]), this.blockers(p));
     // Smooth stair steps for the camera.
-    p.stepOffset *= Math.max(0, 1 - dt * 14);
+    p.stepOffset *= Math.exp(-dt * 16);
+    if (Math.abs(p.stepOffset) < 1e-4) p.stepOffset = 0;
   }
 
   // Boxes of the living players near p that p can't walk through: teammates,

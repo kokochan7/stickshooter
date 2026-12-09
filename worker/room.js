@@ -16,6 +16,7 @@ import {
   packOwn, packOther, packDrops, packNades, packSmokes,
   cleanName, cleanChat, cleanMap, cleanRegion, cleanServerName, roomMode, roomRegion,
 } from '../src/net/protocol.js';
+import { wrapServerVoice } from '../src/net/voiceCodec.js';
 import { createClientState, enqueueCmds, nextStepsForClient, LagHistory } from '../src/net/server.js';
 
 // Wrong admin passwords a connection may try before it's ignored.
@@ -242,6 +243,10 @@ export class GameRoom extends DurableObject {
   }
 
   async webSocketMessage(ws, data) {
+    if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
+      this.voice(ws, data);
+      return;
+    }
     if (typeof data !== 'string' || data.length > 16384) return;
     // A socket can outlive our in-memory state if the object hibernated
     // between connecting and saying hello.
@@ -324,6 +329,28 @@ export class GameRoom extends DurableObject {
     const out = JSON.stringify({ t: 'chat', id: p.id, name: p.name, team: p.team, text });
     for (const [sock, cl] of this.clients) {
       if (cl.player) try { sock.send(out); } catch { /* closing */ }
+    }
+  }
+
+  // Relay a binary mu-law voice packet to every other joined player in the room.
+  voice(ws, data) {
+    const c = this.clients.get(ws);
+    if (!c?.player) return;
+    const now = Date.now();
+    if (now - (c.voiceWin ?? 0) >= 1000) {
+      c.voiceWin = now;
+      c.voiceCount = 0;
+    }
+    if (++c.voiceCount > 45) return; // normal cadence is ~24 packets/sec
+    const bytes = data instanceof Uint8Array
+      ? data
+      : ArrayBuffer.isView(data)
+        ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+        : new Uint8Array(data);
+    const out = wrapServerVoice(bytes, c.player.id);
+    if (!out) return;
+    for (const [sock, cl] of this.clients) {
+      if (cl.player && sock !== ws) try { sock.send(out); } catch { /* closing */ }
     }
   }
 

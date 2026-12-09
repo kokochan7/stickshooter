@@ -8,7 +8,7 @@ export const DEFAULT_BINDS = {
   forward: 'KeyW', back: 'KeyS', left: 'KeyA', right: 'KeyD',
   jump: 'Space', duck: 'ShiftLeft', walk: 'KeyC',
   reload: 'KeyR', primary: 'Digit1', secondary: 'Digit2', melee: 'Digit3', grenade: 'Digit4', bomb: 'Digit5', lastWeapon: 'KeyQ',
-  drop: 'KeyG', buy: 'KeyB', buyAmmo: 'KeyN', rebuy: 'F1', scores: 'Tab', switchTeam: 'KeyM', use: 'KeyE',
+  drop: 'KeyG', buy: 'KeyB', buyAmmo: 'KeyN', rebuy: 'F1', scores: 'Tab', switchTeam: 'KeyM', use: 'KeyE', voice: 'KeyK',
 };
 
 // Rebindable actions in the order the Controls tab lists them.
@@ -17,7 +17,7 @@ export const BIND_LABELS = {
   jump: 'Jump', duck: 'Crouch', walk: 'Walk',
   reload: 'Reload', primary: 'Primary weapon', secondary: 'Pistol', melee: 'Knife', grenade: 'Grenades', bomb: 'Bomb (C4)', lastWeapon: 'Last weapon',
   drop: 'Drop / pick up gun', buy: 'Buy menu', buyAmmo: 'Buy ammo', rebuy: 'Re-buy last purchase', scores: 'Scoreboard', switchTeam: 'Switch team',
-  use: 'Use (plant, defuse, hostages, take over a bot)',
+  use: 'Use (plant, defuse, hostages, take over a bot)', voice: 'Voice chat (push to talk)',
 };
 
 // Short name for a KeyboardEvent.code, for the settings and HUD hints.
@@ -104,7 +104,7 @@ export class Input {
       this.keys.delete(e.code);
       this.emit('keyup', e.code);
     });
-    addEventListener('blur', () => { this.keys.clear(); this.mouse.left = this.mouse.right = false; });
+    addEventListener('blur', () => { this.keys.clear(); this.mouse.left = this.mouse.right = false; this.emit('blur'); });
 
     target.addEventListener('mousedown', (e) => {
       if (!this.locked) return;

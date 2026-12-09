@@ -27,6 +27,19 @@ export function hullHeight(p) {
   return p.ducked ? DUCK_HEIGHT : STAND_HEIGHT;
 }
 
+// Keep rendered camera Y continuous across a stair step of height `dy` by
+// shifting prevPos[1], prevStepOffset, and stepOffset together by the clamped
+// delta so sub-tick interpolation glides smoothly like a ramp.
+const STEP_CLAMP = STEP_HEIGHT * 1.4;
+function applyStep(p, dy) {
+  const prev = p.stepOffset ?? 0;
+  const next = Math.max(-STEP_CLAMP, Math.min(STEP_CLAMP, prev + dy));
+  const applied = next - prev;
+  p.stepOffset = next;
+  p.prevStepOffset = (p.prevStepOffset ?? prev) + applied;
+  if (p.prevPos) p.prevPos[1] += applied;
+}
+
 // Other players are solid too (CS 1.6 hulls): the boxes of everyone near
 // the mover, set for the length of one movePlayer call.
 let solids = null;
@@ -234,7 +247,7 @@ function moveInner(world, p, cmd, dt, maxSpeed, waterY) {
       moveAxis(world, p, 1, -STEP_HEIGHT - 0.01, h, scratch);
       const stepDist = Math.hypot(p.pos[0] - x0, p.pos[2] - z0);
       if (stepDist > flatDist + 1e-4 && p.pos[1] >= y0 - 1e-4) {
-        p.stepOffset = (p.stepOffset ?? 0) + (p.pos[1] - y0);
+        applyStep(p, p.pos[1] - y0);
         hit.hitX = false; hit.hitZ = false;
       } else {
         p.pos[0] = save[0]; p.pos[1] = save[1]; p.pos[2] = save[2];
@@ -261,7 +274,7 @@ function moveInner(world, p, cmd, dt, maxSpeed, waterY) {
       }
       // Snap down onto the ground (also walks down stairs smoothly).
       if (wasOnGround && ground.max[1] < p.pos[1] && p.pos[1] - ground.max[1] < STEP_HEIGHT + 0.01) {
-        p.stepOffset = (p.stepOffset ?? 0) - (p.pos[1] - ground.max[1]);
+        applyStep(p, ground.max[1] - p.pos[1]);
         p.pos[1] = ground.max[1];
       }
       p.onGround = true;
@@ -273,7 +286,7 @@ function moveInner(world, p, cmd, dt, maxSpeed, waterY) {
         if (b.max[1] <= p.pos[1] + 1e-4) top = Math.max(top, b.max[1]);
       }
       if (top > -Infinity) {
-        p.stepOffset = (p.stepOffset ?? 0) - (p.pos[1] - top);
+        applyStep(p, top - p.pos[1]);
         p.pos[1] = top;
         p.onGround = true;
         vel[1] = 0;
