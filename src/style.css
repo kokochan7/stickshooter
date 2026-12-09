@@ -160,12 +160,12 @@ kbd { display: inline-block; min-width: 22px; padding: 2px 6px; margin-right: 4p
 
 #killfeed { position: absolute; right: 16px; top: 12px; display: flex; flex-direction: column; gap: 5px; align-items: flex-end; }
 .kf {
-  display: flex; align-items: center; gap: 8px; padding: 4px 10px; border-radius: 8px;
-  background: rgba(8, 12, 18, .22); font-size: 13.5px; font-weight: 700;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, .85); animation: kfin .2s ease-out;
+  display: flex; align-items: center; gap: 8px; padding: 5px 11px; border-radius: 8px;
+  background: rgba(8, 11, 16, .76); font-size: 13.5px; font-weight: 700;
+  animation: kfin .2s ease-out;
 }
-.kf.me { background: rgba(255, 210, 63, .16); }
-.kf img.w { height: 22px; width: auto; display: block; filter: drop-shadow(0 1px 1px rgba(0,0,0,.6)); }
+.kf.me { background: rgba(34, 28, 10, .84); }
+.kf img.w { height: 22px; width: auto; display: block; }
 .kf .w-txt { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; }
 .kf-ic { width: 20px; height: 20px; fill: #fff; stroke: #fff; stroke-width: 0; display: block; }
 .kf-ic.hs { fill: var(--accent); }
@@ -184,7 +184,7 @@ kbd { display: inline-block; min-width: 22px; padding: 2px 6px; margin-right: 4p
 #money-pop.loss { color: #ff8a80; }
 @keyframes moneyPop { 0% { opacity: 0; transform: translateY(6px); } 12% { opacity: 1; transform: none; } 70% { opacity: 1; } 100% { opacity: 0; transform: translateY(-18px); } }
 /* DOUBLE KILL, TRIPLE KILL... */
-#multikill { position: absolute; left: 50%; bottom: 100%; margin-bottom: 14px; font: 400 64px/1 var(--title); letter-spacing: 2px; color: var(--accent); text-shadow: 0 5px 0 #1b1f27, 0 0 28px rgba(255,170,40,.55); white-space: nowrap; opacity: 0; pointer-events: none; display: none; }
+#multikill { position: absolute; left: 50%; bottom: 100%; margin-bottom: 14px; font: 400 64px/1 var(--title); letter-spacing: 2px; color: var(--accent); text-shadow: 0 0 24px rgba(255,170,40,.45); white-space: nowrap; opacity: 0; pointer-events: none; display: none; }
 #multikill.show { display: block; animation: multiKill 1.8s ease-out; }
 #multikill.m4 { color: #ff8a3d; }
 #multikill.m5, #multikill.m6 { color: #ff4d4d; }
@@ -203,9 +203,9 @@ kbd { display: inline-block; min-width: 22px; padding: 2px 6px; margin-right: 4p
 #banners:has(.count) { top: 16%; }
 /* Leave room for the buy time pill under the score panel (taller on phones). */
 #hud:has(#buy-timer:not(.hidden)) #banners:has(.count) { top: 21%; }
-#center-msg { text-align: center; font-weight: 800; font-size: 20px; text-shadow: 0 2px 8px rgba(0,0,0,.7); white-space: pre-line; }
+#center-msg { text-align: center; font-weight: 800; font-size: 20px; white-space: pre-line; }
 #center-msg small { display: block; font-size: 14px; color: var(--muted); font-weight: 600; margin-top: 6px; }
-#hint { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); font-size: 12px; color: rgba(255,255,255,.55); text-shadow: 0 1px 2px #000; transition: opacity 1s; }
+#hint { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); font-size: 12px; color: rgba(255,255,255,.55); transition: opacity 1s; }
 
 .panel { background: var(--panel); backdrop-filter: blur(10px); border: 1px solid var(--line); border-radius: 18px; }
 
@@ -399,15 +399,15 @@ body.touch .pause-hint { display: none; }
 /* ---------- Objective rounds ---------- */
 @keyframes bombPulse { 50% { opacity: .55; } }
 #bomb-tag.hidden { display: none; }
-#task-bar { position: absolute; left: 50%; top: 66%; transform: translateX(-50%); width: 340px; text-align: center; font: 800 14px var(--body); letter-spacing: 1px; text-shadow: 0 1px 2px #000; }
+#task-bar { position: absolute; left: 50%; top: 66%; transform: translateX(-50%); width: 340px; text-align: center; font: 800 14px var(--body); letter-spacing: 1px; }
 #task-bar div { margin-top: 6px; height: 10px; border-radius: 5px; background: rgba(0,0,0,.5); overflow: hidden; border: 1px solid rgba(255,255,255,.25); }
 #task-bar i { display: block; height: 100%; width: 0; background: var(--accent); }
-#center-msg .round-win { display: block; font: 400 56px/1.05 var(--title); letter-spacing: 1px; text-shadow: 0 5px 0 #1b1f27; }
+#center-msg .round-win { display: block; font: 400 56px/1.05 var(--title); letter-spacing: 1px; }
 #center-msg .round-win.team-red { color: #ff5a5f; }
 #center-msg .round-win.team-blue { color: #4f95ff; }
-#center-msg .alert { display: block; font: 400 40px/1.1 var(--title); color: #ff5a5f; text-shadow: 0 4px 0 #1b1f27; }
+#center-msg .alert { display: block; font: 400 40px/1.1 var(--title); color: #ff5a5f; }
 #center-msg .alert.good { color: #6fe08a; }
-#center-msg .gg-up { display: block; font: 400 44px/1.1 var(--title); color: #ffd23f; text-shadow: 0 4px 0 #1b1f27; }
+#center-msg .gg-up { display: block; font: 400 44px/1.1 var(--title); color: #ffd23f; }
 /* Gun Game: nothing to buy or drop. */
 .mode-gungame .money, .mode-gungame .t-btn.t-buy, .mode-gungame .t-btn.t-ammo, .mode-gungame .t-btn.t-drop { display: none; }
 .kf-ic.bomb { fill: #ff7a5a; }
@@ -437,9 +437,8 @@ body.touch .pause-hint { display: none; }
 #chat.open #chat-log { overflow-y: auto; }
 .chat-msg {
   max-width: 100%; padding: 3px 8px; border-radius: 7px;
-  background: rgba(8, 12, 18, .24); border: 0;
+  background: rgba(8, 12, 18, .38); border: 0;
   font: 600 14px/1.35 var(--body); color: #f2f5fa; word-break: break-word;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, .85);
   animation: chatIn .16s ease-out; transition: opacity .9s ease;
 }
 .chat-msg.fade { opacity: 0; }
@@ -471,14 +470,13 @@ body.touch #chat { bottom: 96px; max-width: 340px; }
 #voice-hud:empty { display: none; }
 .voice-pill {
   display: inline-flex; align-items: center; gap: 8px; padding: 5px 10px; border-radius: 999px;
-  background: rgba(8, 12, 18, .24); border: 0;
+  background: rgba(8, 12, 18, .38); border: 0;
   font: 800 12.5px/1 var(--body); letter-spacing: .5px; color: #f2f6fc;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, .85);
   animation: chatIn .14s ease-out;
 }
-.voice-pill.self { background: rgba(16, 48, 28, .32); }
-.voice-pill.denied { background: rgba(64, 16, 20, .38); color: #ff9c9c; }
-.voice-pill svg { width: 15px; height: 15px; fill: #5aff78; flex: none; filter: drop-shadow(0 1px 3px rgba(0, 0, 0, .6)); }
+.voice-pill.self { background: rgba(16, 48, 28, .44); }
+.voice-pill.denied { background: rgba(64, 16, 20, .48); color: #ff9c9c; }
+.voice-pill svg { width: 15px; height: 15px; fill: #5aff78; flex: none; }
 .voice-pill.denied svg { fill: #ff6b70; }
 .voice-pill .v-name.team-red { color: #ff7a7e; }
 .voice-pill .v-name.team-blue { color: #7ab0ff; }
@@ -495,11 +493,11 @@ body.touch #voice-hud { bottom: auto; top: 94px; }
 /* ---------- In-match HUD: clean transparent floating layout ---------- */
 #hud {
   --hud: #5aff78;
-  --hud-dim: rgba(90, 255, 120, .42);
+  --hud-dim: rgba(90, 255, 120, .55);
   --hud-bg: transparent;
   --hud-ink: #06200c;
 }
-#hud-frame { text-shadow: 0 1px 4px rgba(0, 0, 0, .78), 0 0 10px rgba(0, 0, 0, .35); }
+#hud-frame { text-shadow: none; }
 
 #top { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 5px; }
 #scorebox {
@@ -587,11 +585,11 @@ body.touch #voice-hud { bottom: auto; top: 94px; }
    take the HUD color. */
 #slots { position: absolute; right: 14px; top: 50%; transform: translateY(-38%); display: flex; flex-direction: column; align-items: flex-end; gap: 7px; }
 .slot {
-  position: relative; display: flex; align-items: center; justify-content: flex-end; min-width: 120px; height: 46px;
-  padding: 4px 14px 4px 10px; border-radius: 8px;
-  background: transparent; border: 0; color: var(--hud-dim); transition: background .12s;
+  position: relative; display: flex; align-items: center; justify-content: flex-end; min-width: 122px; height: 46px;
+  padding: 4px 14px 4px 12px; border-radius: 8px;
+  background: rgba(8, 11, 16, .68); border: 0; color: var(--hud-dim); transition: background .12s;
 }
-.slot sup { position: absolute; right: 4px; top: 2px; font: 800 10px var(--body); color: rgba(255, 255, 255, .65); }
+.slot sup { position: absolute; right: 5px; top: 3px; font: 800 10px var(--body); color: rgba(255, 255, 255, .75); }
 .slot .g { display: block; height: 30px; width: 100px; background: currentColor; -webkit-mask: var(--g) right center / contain no-repeat; mask: var(--g) right center / contain no-repeat; }
 .slot.s-secondary .g { width: 70px; height: 32px; }
 .slot.s-melee .g, .slot.s-grenade .g { width: 72px; height: 22px; }
@@ -603,8 +601,8 @@ body.touch #voice-hud { bottom: auto; top: 94px; }
 .slot.s-bomb { color: rgba(255, 110, 100, .85); }
 .slot.on {
   color: var(--hud);
-  background: linear-gradient(90deg, transparent, rgba(90, 255, 120, .14));
-  filter: drop-shadow(0 0 8px rgba(90, 255, 120, .4));
+  background: linear-gradient(90deg, rgba(8, 11, 16, .76), rgba(18, 52, 28, .84));
+  filter: drop-shadow(0 0 8px rgba(90, 255, 120, .35));
 }
 
 /* Bottom strip with health / armor on the left and ammo on the right. */
@@ -614,7 +612,7 @@ body.touch #voice-hud { bottom: auto; top: 94px; }
   padding: 0; background: transparent; border: 0;
 }
 .vital { display: flex; align-items: center; gap: 8px; color: var(--hud); }
-.vital svg { width: 23px; height: 23px; fill: currentColor; filter: drop-shadow(0 1px 3px rgba(0, 0, 0, .6)); }
+.vital svg { width: 23px; height: 23px; fill: currentColor; }
 .vital b { font: 400 36px/1 var(--title); min-width: 56px; font-variant-numeric: tabular-nums; }
 .vital .bar { width: 84px; height: 7px; border-radius: 999px; background: rgba(0, 0, 0, .28); overflow: hidden; }
 .vital .bar i { display: block; height: 100%; width: 100%; background: currentColor; border-radius: inherit; transition: width .2s; box-shadow: 0 0 8px currentColor; }
@@ -632,14 +630,14 @@ body.touch #voice-hud { bottom: auto; top: 94px; }
 .ammo span { font: 400 21px/1 var(--title); color: rgba(220, 232, 245, .45); }
 .ammo svg.rounds { width: 28px; height: 22px; fill: currentColor; margin-left: 4px; align-self: center; opacity: .9; }
 .ammo.single span, .ammo.single svg.rounds { display: none; }
-#nade-chip { display: inline-flex; align-items: center; gap: 5px; margin-bottom: 6px; padding: 4px 10px; border-radius: 8px; background: var(--hud-bg); border: 1px solid var(--hud-border); font: 800 14px var(--body); color: var(--hud); }
+#nade-chip { display: inline-flex; align-items: center; gap: 5px; margin-bottom: 6px; padding: 4px 10px; border-radius: 8px; background: var(--hud-bg); border: 0; font: 800 14px var(--body); color: var(--hud); }
 #reload-bar { height: 4px; margin-top: 6px; border-radius: 999px; background: rgba(255, 255, 255, .12); overflow: hidden; opacity: 0; }
 #reload-bar i { display: block; height: 100%; width: 0; background: var(--hud); box-shadow: 0 0 8px var(--hud); }
 
 /* Start countdown: a light number high up, so the view stays clear. */
-#center-msg .count { display: block; font: 400 72px/1 var(--title); color: rgba(255,255,255,.92); text-shadow: 0 2px 0 rgba(0,0,0,.35); animation: countPop .5s ease-out; }
+#center-msg .count { display: block; font: 400 72px/1 var(--title); color: rgba(255,255,255,.92); animation: countPop .5s ease-out; }
 #center-msg .count.go { color: var(--hud); }
-#center-msg:has(.count) small { color: rgba(255,255,255,.85); text-shadow: 0 1px 2px rgba(0,0,0,.6); }
+#center-msg:has(.count) small { color: rgba(255,255,255,.85); }
 
 /* Touch: the buttons own the corners. Money and FPS go below the pause /
    buy / scores buttons, ammo goes top right, and the weapon list is left to
