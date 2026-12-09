@@ -11,7 +11,7 @@
 //   spread lands in the same place on both;
 // - hits and kills come from server events, so the server decides every hit
 //   (with lag compensation, see worker/room.js).
-import { SEND_EVERY, INTERP_DELAY, MAX_INTERP_DELAY, DEFAULT_ROOM, PROTOCOL_VERSION } from './protocol.js';
+import { SEND_EVERY, INTERP_DELAY, MAX_INTERP_DELAY, DEFAULT_ROOM, PROTOCOL_VERSION, cleanChat } from './protocol.js';
 import { applyObjectiveInfo } from '../sim/objective.js';
 import { TICK_DT } from '../sim/constants.js';
 import { emptyWeapons } from '../sim/game.js';
@@ -97,10 +97,12 @@ function lerpAngle(a, b, t) {
 export class OnlineSession {
   // onMap(mapId) runs before onWelcome when the room plays another map.
   // onAdmin({ ok, lines, auth }) gets admin console replies.
-  constructor(game, { url, name, map, weaponFilter = 'all', winLimit = null, onWelcome, onClose, onRemove, onMap, onAdmin }) {
+  // onChat({ id, name, team, text }) gets room chat broadcasts.
+  constructor(game, { url, name, map, weaponFilter = 'all', winLimit = null, onWelcome, onClose, onRemove, onMap, onAdmin, onChat }) {
     this.game = game;
     this.onMap = onMap;
     this.onAdmin = onAdmin;
+    this.onChat = onChat;
     this.onWelcome = onWelcome;
     this.onClose = onClose;
     this.onRemove = onRemove; // (playerId) => void, to drop its view
@@ -140,6 +142,11 @@ export class OnlineSession {
 
   send(msg) {
     if (this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));
+  }
+
+  sendChat(text) {
+    const clean = cleanChat(text);
+    if (clean) this.send({ t: 'chat', text: clean });
   }
 
   close() {
@@ -188,6 +195,9 @@ export class OnlineSession {
         break;
       case 'admin':
         this.onAdmin?.(msg);
+        break;
+      case 'chat':
+        this.onChat?.(msg);
         break;
       case 'pong':
         this.rtt = performance.now() - msg.c;

@@ -62,7 +62,7 @@ export class Input {
     this.touch = { fwd: 0, side: 0, walk: false, fire: false, jump: false, duck: false, use: false };
     this.inMatch = false; // set by main.js while a match is on screen
     this.menuKeys = false; // number keys go to the buy menu instead of weapon slots
-    this.typing = false; // the admin console has the keyboard (only ~ and Esc get through)
+    this.typing = false; // false | 'console' | 'chat'
     // While a menu is open we keep pointer lock (re-locking makes the browser
     // show its "press Esc to show your cursor" notice again) and the mouse
     // drives this virtual cursor instead of the aim.
@@ -71,14 +71,16 @@ export class Input {
     this.binds = settings.binds;
 
     addEventListener('keydown', (e) => {
-      // ~ opens the admin console; don't let it type a ` into the console box.
-      if (e.code === 'Backquote' && this.inMatch) e.preventDefault();
-      // While the console is open it has the keyboard; only ~ and Esc reach the game.
+      // ~ opens/closes the admin console; don't let it type a ` into the console box.
+      if (e.code === 'Backquote' && this.inMatch && this.typing !== 'chat') e.preventDefault();
+      // While the console or chatbox is open it owns the keyboard.
       if (this.typing) {
-        if (!e.repeat && (e.code === 'Backquote' || e.code === 'Escape')) this.emit('key', e.code);
+        if (!e.repeat && (e.code === 'Escape' || (this.typing === 'console' && e.code === 'Backquote'))) {
+          this.emit('key', e.code);
+        }
         return;
       }
-      if (!isTyping(e) && (e.code === this.binds.scores || e.code === 'Tab' || (e.code === 'Space' && this.locked) || (e.code === 'Backspace' && this.menuKeys))) e.preventDefault();
+      if (!isTyping(e) && (e.code === this.binds.scores || e.code === 'Tab' || (e.code === 'Space' && this.locked) || (e.code === 'Backspace' && this.menuKeys) || (this.inMatch && (e.code === 'Enter' || e.code === 'NumpadEnter')))) e.preventDefault();
       // In a match, intercept browser shortcuts that JS is allowed to block
       // (Ctrl+S, Ctrl+D, Ctrl+A, Ctrl+R, Ctrl+F, F1-F10, Alt+Left, etc.).
       // Note: browsers reserve Ctrl+W / Ctrl+T / Ctrl+N at the browser level
@@ -110,6 +112,7 @@ export class Input {
         if (e.button === 0) this.emit('cursorClick', this.cursor);
         return;
       }
+      if (this.typing) return;
       this.emit('mouse', e.button);
       if (e.button === 0) { this.mouse.left = true; this.pending.fire = true; }
       if (e.button === 2) { this.mouse.right = true; this.pending.alt = true; }
@@ -127,7 +130,7 @@ export class Input {
         this.emit('cursor', c);
         return;
       }
-      if (!this.locked || !this.enabled) return;
+      if (!this.locked || !this.enabled || this.typing === 'chat') return;
       this.frameDX += e.movementX;
       this.frameDY += e.movementY;
       // CS-style: degrees per count = 0.022 * sensitivity.
@@ -139,7 +142,7 @@ export class Input {
       if (this.pitch < -lim) this.pitch = -lim;
     });
     target.addEventListener('wheel', (e) => {
-      if (!this.locked || this.cursor) return;
+      if (!this.locked || this.cursor || this.typing) return;
       this.pending.lastWeapon = true;
       e.preventDefault();
     }, { passive: false });

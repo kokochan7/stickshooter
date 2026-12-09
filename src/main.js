@@ -29,7 +29,7 @@ import { TouchControls, isTouchDevice } from './client/touch.js';
 import { Spectator, SPEC_LABELS, worldBounds } from './client/spectator.js';
 import { Hud, BuyMenu, SettingsPanel, loadSettings, saveSettings, renderGunIcons } from './client/hud.js';
 import { OnlineSession, roomUrl, fetchServers, createServer, pingRegion } from './net/online.js';
-import { GAME_VERSION, REGIONS, REGION_MAP, roomMode, roomRegion, cleanRegion } from './net/protocol.js';
+import { GAME_VERSION, CHAT_MAX_LEN, cleanChat, REGIONS, REGION_MAP, roomMode, roomRegion, cleanRegion } from './net/protocol.js';
 
 const $ = (id) => document.getElementById(id);
 const DEG = Math.PI / 180;
@@ -392,8 +392,8 @@ function renderControls() {
   const teamHint = settings.mode === 'teams' ? ` &nbsp;·&nbsp; ${keyName(b.switchTeam)} — switch team` : '';
   const weapons = `${keyName(b.primary)}/${keyName(b.secondary)}/${keyName(b.melee)}/${keyName(b.grenade)}/${keyName(b.bomb)}/${keyName(b.lastWeapon)} — weapons`;
   $('hint').innerHTML = settings.mode === 'gungame'
-    ? `Gun Game: each kill gives you the next gun · knife kills steal a level &nbsp;·&nbsp; ${weapons}`
-    : `${keyName(b.buy)} — buy menu &nbsp;·&nbsp; ${weapons} &nbsp;·&nbsp; ${keyName(b.drop)} — drop / pick up${teamHint}`;
+    ? `Gun Game: each kill gives you the next gun · knife kills steal a level &nbsp;·&nbsp; ${weapons} &nbsp;·&nbsp; Enter — chat`
+    : `${keyName(b.buy)} — buy menu &nbsp;·&nbsp; ${weapons} &nbsp;·&nbsp; ${keyName(b.drop)} — drop / pick up${teamHint} &nbsp;·&nbsp; Enter — chat`;
 }
 renderControls();
 
@@ -447,6 +447,8 @@ function clearPlayers() {
 function showMenu(status = '') {
   mode = 'menu';
   setConsole(false);
+  setChat(false);
+  clearChat();
   input.inMatch = false;
   touch?.show(false);
   audio.setSfx(false);
@@ -483,6 +485,7 @@ function connectRoom(room, { map = settings.map, weaponFilter = settings.weaponF
     renderControls();
   }
   clearPlayers();
+  clearChat();
   acc = 0;
   net = new OnlineSession(game, {
     url: roomUrl(room),
@@ -503,6 +506,7 @@ function connectRoom(room, { map = settings.map, weaponFilter = settings.weaponF
     onClose: (reason) => leaveOnline(reason),
     onRemove: (id) => { view.removeView(id); stepState.delete(id); },
     onAdmin: (msg) => onAdminReply(msg),
+    onChat: (msg) => addChatMessage(msg),
   });
 }
 
@@ -876,13 +880,7 @@ const openSettings = () => $('settings').classList.remove('hidden');
 $('open-settings').addEventListener('click', openSettings);
 $('pause-settings').addEventListener('click', openSettings);
 $('close-settings').addEventListener('click', () => $('settings').classList.add('hidden'));
-canvas.addEventListener('click', () => { if (!TOUCH && mode === 'playing' && !input.locked && !buyMenu.open) input.lock(); });
-
-// Direct invite link: ?room=<id> joins that server right away.
-{
-  const joinParam = parseRoomInput(new URLSearchParams(location.search).get('room'));
-  if (joinParam) connectRoom(joinParam);
-}
+canvas.addEventListener('click', () => { if (!TOUCH && mode === 'playing' && !input.locked && !buyMenu.open && !chatOpen) input.lock(); });
 
 // Esc closes the Server Browser, Practice menu or Settings when on the main menu.
 addEventListener('keydown', (e) => {
@@ -904,6 +902,7 @@ function pauseGame() {
   audio.setSfx(false); // paused means quiet, even online where the match goes on
   if (buyMenu.open) setBuyMenu(false);
   setConsole(false);
+  setChat(false);
   touch?.reset();
   // We release the mouse ourselves, which also lets us take it back on the
   // next Esc without a click (browsers allow that after exitPointerLock).
@@ -1002,6 +1001,7 @@ function rebuy() {
 function setBuyMenu(open) {
   if (!me || !me.alive) open = false;
   if (open && !game.canBuy(me)) { buyTimeOver(); open = false; }
+  if (open) setChat(false);
   buyMenu.kitAllowed = game.objective === 'bomb' && me?.team === 'blue';
   buyMenu.team = me ? game.buyTeam(me) : null;
   buyMenu.allow = (id) => game.allows(id);
@@ -1016,8 +1016,10 @@ buyMenu.onClose = () => setBuyMenu(false);
 input.on('key', (code) => {
   if (code === 'Escape' && mode === 'paused') return resumeByKey();
   if (mode !== 'playing') return;
-  if (code === 'Backquote') return setConsole(!consoleOpen);
+  if (code === 'Backquote' && !chatOpen) return setConsole(!consoleOpen);
   if (consoleOpen) { if (code === 'Escape') setConsole(false); return; }
+  if (chatOpen) { if (code === 'Escape') setChat(false); return; }
+  if ((code === 'Enter' || code === 'NumpadEnter') && !buyMenu.open) return setChat(true);
   const b = settings.binds;
   if (code === b.buy) setBuyMenu(!buyMenu.open);
   else if (code === b.buyAmmo) buyAmmo();
@@ -1033,7 +1035,7 @@ input.on('key', (code) => {
   else if (code === b.use && !buyMenu.open) spectateButton('use');
 });
 input.on('mouse', (button) => {
-  if (mode !== 'playing' || buyMenu.open || consoleOpen) return;
+  if (mode !== 'playing' || buyMenu.open || consoleOpen || chatOpen) return;
   if (button === 0) spectateButton('fire');
   else if (button === 2) spectateButton('alt');
 });
@@ -1127,9 +1129,10 @@ function consolePrint(lines, cls = '') {
 function setConsole(open) {
   if (open && (mode !== 'playing' || TOUCH)) return;
   if (consoleOpen === open) return;
+  if (open && chatOpen) setChat(false);
   consoleOpen = open;
   consoleEl.classList.toggle('hidden', !open);
-  input.typing = open;
+  input.typing = open ? 'console' : (chatOpen ? 'chat' : false);
   input.keys.clear();
   input.mouse.left = input.mouse.right = false;
   if (open) {
@@ -1220,6 +1223,75 @@ consoleInput.addEventListener('keydown', (e) => {
     e.preventDefault();
     historyAt = Math.max(0, Math.min(consoleHistory.length, historyAt + (e.key === 'ArrowUp' ? -1 : 1)));
     consoleInput.value = consoleHistory[historyAt] ?? '';
+  }
+});
+
+// ---------- In-game chatbox (Enter) ----------
+
+const chatEl = $('chat'), chatLog = $('chat-log'), chatRow = $('chat-row'), chatInput = $('chat-input');
+chatInput.maxLength = CHAT_MAX_LEN;
+let chatOpen = false;
+const CHAT_FADE_MS = 10000;
+const CHAT_MAX_MSGS = 40;
+
+function clearChat() {
+  chatLog.textContent = '';
+}
+
+function addChatMessage({ name, team, text }) {
+  const clean = cleanChat(text);
+  if (!clean) return;
+  const row = document.createElement('div');
+  row.className = 'chat-msg';
+  const nm = document.createElement('span');
+  const teamCls = team === 'red' ? 'team-red' : team === 'blue' ? 'team-blue' : 'team-ffa';
+  nm.className = `chat-name ${teamCls}`;
+  nm.textContent = `${name || 'Player'}:`;
+  const body = document.createElement('span');
+  body.className = 'chat-text';
+  body.textContent = clean;
+  row.append(nm, body);
+  chatLog.append(row);
+  while (chatLog.childElementCount > CHAT_MAX_MSGS) chatLog.firstChild.remove();
+  chatLog.scrollTop = chatLog.scrollHeight;
+  setTimeout(() => { row.classList.add('fade'); }, CHAT_FADE_MS);
+}
+
+function sendChatMessage(text) {
+  const clean = cleanChat(text);
+  if (!clean) return;
+  if (net) net.sendChat(clean);
+  else addChatMessage({ id: me?.id, name: me?.name ?? settings.name, team: me?.team ?? 'ffa', text: clean });
+}
+
+function setChat(open) {
+  if (open && (mode !== 'playing' || consoleOpen || buyMenu.open)) return;
+  if (chatOpen === open) return;
+  chatOpen = open;
+  chatEl.classList.toggle('open', open);
+  chatRow.classList.toggle('hidden', !open);
+  input.typing = open ? 'chat' : (consoleOpen ? 'console' : false);
+  input.keys.clear();
+  input.mouse.left = input.mouse.right = false;
+  if (open) {
+    chatInput.value = '';
+    chatInput.focus();
+    chatLog.scrollTop = chatLog.scrollHeight;
+  } else {
+    chatInput.blur();
+  }
+}
+
+chatInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    const text = chatInput.value;
+    chatInput.value = '';
+    setChat(false);
+    sendChatMessage(text);
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    setChat(false);
   }
 });
 
@@ -1799,7 +1871,7 @@ function updateView(dt, alpha) {
   } else if (specOn && spec.mode === 'free') {
     // Free roam: fly around the map, through walls, like CS's free look.
     const b = settings.binds, t = input.touch;
-    const keys = mode === 'playing' && !buyMenu.open && !consoleOpen;
+    const keys = mode === 'playing' && !buyMenu.open && !consoleOpen && !chatOpen;
     const axis = (pos, neg) => (keys && input.has(pos) ? 1 : 0) - (keys && input.has(neg) ? 1 : 0);
     const fwd = Math.max(-1, Math.min(1, axis(b.forward, b.back) + t.fwd));
     const side = Math.max(-1, Math.min(1, axis(b.right, b.left) + t.side));
@@ -2317,6 +2389,12 @@ function frame(now) {
     }
   }
   requestAnimationFrame(frame);
+}
+
+// Direct invite link: ?room=<id> joins that server right away.
+{
+  const joinParam = parseRoomInput(new URLSearchParams(location.search).get('room'));
+  if (joinParam) connectRoom(joinParam);
 }
 
 $('loading').classList.add('hidden');

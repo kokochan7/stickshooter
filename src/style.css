@@ -426,6 +426,43 @@ body.touch .pause-hint { display: none; }
 .console-row span { color: var(--accent); font-weight: 700; }
 #console-input { flex: 1; background: transparent; border: 0; outline: 0; color: #fff; font: inherit; padding: 4px 0; border-radius: 0; }
 
+/* ---------- In-game chatbox (Enter) ---------- */
+#chat {
+  position: absolute; left: 18px; bottom: 86px; width: 460px; max-width: 42%;
+  display: flex; flex-direction: column; gap: 6px; pointer-events: none; z-index: 6;
+}
+#chat.open { pointer-events: auto; }
+#chat-log {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 4px;
+  max-height: 210px; overflow: hidden; padding-right: 4px;
+}
+#chat.open #chat-log { overflow-y: auto; }
+.chat-msg {
+  max-width: 100%; padding: 4px 9px; border-radius: 8px;
+  background: rgba(8, 14, 20, .62); border: 1px solid rgba(255, 255, 255, .07);
+  font: 600 14px/1.35 var(--body); color: #f2f5fa; word-break: break-word;
+  animation: chatIn .16s ease-out; transition: opacity .9s ease;
+}
+.chat-msg.fade { opacity: 0; }
+#chat.open .chat-msg { opacity: 1 !important; transition: opacity .12s ease; }
+.chat-msg .chat-name { font-weight: 800; margin-right: 5px; }
+.chat-msg .chat-name.team-ffa { color: #ffd23f; }
+.chat-msg .chat-name.team-red { color: #ff6b70; }
+.chat-msg .chat-name.team-blue { color: #67a7ff; }
+@keyframes chatIn { from { transform: translateY(6px); opacity: 0; } }
+#chat-row {
+  display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 10px;
+  background: rgba(10, 14, 22, .86); border: 1px solid rgba(90, 255, 120, .45);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .45);
+}
+#chat-row span { font: 800 11px var(--body); letter-spacing: 1.2px; color: var(--hud); flex: none; }
+#chat-input {
+  flex: 1; min-width: 0; background: transparent; border: 0; outline: 0; padding: 2px 0;
+  border-radius: 0; color: #fff; font: 600 14px var(--body); user-select: text; -webkit-user-select: text;
+}
+#chat-input::placeholder { color: rgba(255, 255, 255, .42); }
+body.touch #chat { bottom: 96px; max-width: 340px; }
+
 /* ---------- In-match HUD: green, CS-style layout ---------- */
 /* Score box top middle, money top left, weapon list on the right, health and
    armor bottom left, ammo bottom right, on a soft dark strip. */

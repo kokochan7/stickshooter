@@ -12,6 +12,7 @@
 //                                               compensation uses for the shots in that cmd)
 //   { t: 'ping', c }
 //   { t: 'admin', key, line, login }           admin console command; key = the ADMIN_KEY secret
+//   { t: 'chat', text }                        in-game chat message (sanitized & broadcast by server)
 // server -> client
 //   { t: 'welcome', id, mode, map, weapons, time, tickRate, snapEvery }
 //   { t: 'snap', time, ack, ackTime, me, players: [...], events: [...], match, drops: [...], nades: [...], obj }
@@ -23,11 +24,20 @@
 //   { t: 'pong', c, time }
 //   { t: 'full' }  room is full
 //   { t: 'admin', ok, lines: [string], auth }  admin console reply
+//   { t: 'chat', id, name, team, text }        player chat message broadcast to the room
 //   { t: 'map', map }  an admin changed the map (the match restarts on it)
 //   (an outdated client is closed with code 4002 and a "refresh" reason)
 
-export const GAME_VERSION = '2.6';
-export const PROTOCOL_VERSION = 26; // 26: 120 Hz tick rate + customizable winLimit (25: M4A1 silencer) (24: high-latency/jitter netcode fixes) (23: Depot removed) (22: shootable hostages)
+export const GAME_VERSION = '2.7';
+export const PROTOCOL_VERSION = 27; // 27: in-game chat (26: 120 Hz tick rate + customizable winLimit) (25: M4A1 silencer) (24: high-latency/jitter netcode fixes) (23: Depot removed) (22: shootable hostages)
+export const CHAT_MAX_LEN = 120;
+export function cleanChat(text) {
+  return String(text ?? '')
+    .replace(/[\x00-\x1f\x7f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, CHAT_MAX_LEN);
+}
 export const SNAP_EVERY = 4; // ticks per snapshot: 120 Hz sim -> 30 Hz snapshots
 export const SEND_EVERY = 2; // client sends a cmd batch every 2 ticks (60 Hz)
 export const INTERP_DELAY = 0.1; // baseline: remote players are drawn 100 ms in the past

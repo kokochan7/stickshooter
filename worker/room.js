@@ -14,7 +14,7 @@ import { MAPS, getMap, DEFAULT_MAP } from '../src/maps/index.js';
 import {
   PROTOCOL_VERSION, SNAP_EVERY, MAX_HUMANS, BOT_FILL,
   packOwn, packOther, packDrops, packNades, packSmokes,
-  cleanName, cleanMap, cleanRegion, cleanServerName, roomMode, roomRegion,
+  cleanName, cleanChat, cleanMap, cleanRegion, cleanServerName, roomMode, roomRegion,
 } from '../src/net/protocol.js';
 import { createClientState, enqueueCmds, nextStepsForClient, LagHistory } from '../src/net/server.js';
 
@@ -299,10 +299,29 @@ export class GameRoom extends DurableObject {
       this.syncRegistry();
     } else if (msg.t === 'cmds' && c.player && Array.isArray(msg.cmds)) {
       enqueueCmds(c, msg);
+    } else if (msg.t === 'chat' && c.player) {
+      this.chat(c, msg);
     } else if (msg.t === 'admin' && c.player) {
       this.admin(ws, c, msg);
     } else if (msg.t === 'ping') {
       ws.send(JSON.stringify({ t: 'pong', c: msg.c, time: this.game.time }));
+    }
+  }
+
+  // Broadcast a sanitized player chat message to everyone in the room,
+  // capped at 5 messages per 4 seconds per player to prevent spam floods.
+  chat(c, msg) {
+    const text = cleanChat(msg.text);
+    if (!text) return;
+    const now = Date.now();
+    const recent = (c.chatTimes ??= []).filter((t) => now - t < 4000);
+    if (recent.length >= 5) { c.chatTimes = recent; return; }
+    recent.push(now);
+    c.chatTimes = recent;
+    const p = c.player;
+    const out = JSON.stringify({ t: 'chat', id: p.id, name: p.name, team: p.team, text });
+    for (const [sock, cl] of this.clients) {
+      if (cl.player) try { sock.send(out); } catch { /* closing */ }
     }
   }
 
