@@ -79,38 +79,41 @@ test('switching weapons mid-animation cancels the silencer toggle cleanly', () =
   assert.ok(!a.weapons.primary.silenced, 'silencer state did not flip when canceled');
 });
 
-test('silenced M4A1 has muted shot event, slightly lower damage, tighter spread, and lighter recoil', () => {
+test('silenced M4A1 matches exact CS 1.6 stats (muted event, 33 dmg / 0.95 falloff, 0.025 spread, same KickBack)', () => {
   const { g, a, b } = m4Setup();
   const unsilSpread = g.currentSpread(a, WEAPONS.m4a1, 'stand');
 
-  // Unsilenced 1-shot chest damage and 8-shot recoil climb.
+  // Unsilenced 1-shot close chest damage (32 base, 0.97 rangeMod) and 8-shot recoil climb.
+  b.pos = [0, 0, -6]; b.prevPos = [0, 0, -6];
   b.health = 1000;
   g.fire(a, a.weapons.primary, WEAPONS.m4a1);
   const unsilShot = g.drainEvents().find((e) => e.type === 'shot');
   assert.equal(unsilShot.silenced, undefined);
-  const unsilDmg = 1000 - b.health;
+  const unsilCloseDmg = 1000 - b.health;
 
-  a.punch = [0, 0]; a.shotsFired = 0; a.shotSeed = 10;
+  a.punch = [0, 0]; a.shotsFired = 0; a.shotSeed = 10; a.recoilDir = -1;
   for (let i = 0; i < 8; i++) g.fire(a, a.weapons.primary, WEAPONS.m4a1);
-  const unsilPunch = a.punch[0];
+  const unsilPunch = [...a.punch];
 
-  // Now attach silencer and compare.
+  // Now attach silencer and compare (CS 1.6 wpn_m4a1.cpp: 33 dmg, 0.95 rangeMod, 0.025 stand spread, identical KickBack).
   a.weapons.primary.silenced = true;
   a.weapons.primary.clip = 30;
-  a.shotsFired = 0; a.punch = [0, 0]; a.shotSeed = 10;
+  a.shotsFired = 0; a.punch = [0, 0]; a.shotSeed = 10; a.recoilDir = -1;
   const silSpread = g.currentSpread(a, WEAPONS.m4a1, 'stand');
-  assert.ok(silSpread < unsilSpread, `silenced spread (${silSpread}) < unsilenced (${unsilSpread})`);
+  assert.ok(Math.abs(unsilSpread - 0.02 * 0.2) < 1e-12);
+  assert.ok(Math.abs(silSpread - 0.025 * 0.2) < 1e-12);
 
   b.health = 1000;
   g.drainEvents();
   g.fire(a, a.weapons.primary, WEAPONS.m4a1);
   const silShot = g.drainEvents().find((e) => e.type === 'shot');
   assert.equal(silShot.silenced, true, 'shot event carries silenced: true');
-  const silDmg = 1000 - b.health;
-  assert.ok(silDmg > 0 && silDmg < unsilDmg, `silenced damage (${silDmg}) < unsilenced (${unsilDmg})`);
+  const silCloseDmg = 1000 - b.health;
+  assert.ok(silCloseDmg >= unsilCloseDmg, `CS 1.6 silenced close damage (${silCloseDmg}) >= unsilenced (${unsilCloseDmg})`);
+  assert.equal(WEAPONS.m4a1.silencer.rangeMod, 0.95);
+  assert.equal(WEAPONS.m4a1.rangeMod, 0.97);
 
-  a.punch = [0, 0]; a.shotsFired = 0; a.shotSeed = 10;
+  a.punch = [0, 0]; a.shotsFired = 0; a.shotSeed = 10; a.recoilDir = -1;
   for (let i = 0; i < 8; i++) g.fire(a, a.weapons.primary, WEAPONS.m4a1);
-  const silPunch = a.punch[0];
-  assert.ok(silPunch < unsilPunch, `silenced recoil (${silPunch.toFixed(2)}) < unsilenced (${unsilPunch.toFixed(2)})`);
+  assert.deepEqual(a.punch, unsilPunch, 'CS 1.6 silenced M4A1 uses identical KickBack recoil table');
 });

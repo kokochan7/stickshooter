@@ -67,6 +67,11 @@ function play({ server, a, net, snap }, { ticks = 220, from = 10, to = 150, lag 
     net.interpolate();
     for (const e of net.drainEvents()) if (e.type === 'shot') clientShots.push(e);
   }
+  while (inFlight.length) {
+    const c = inFlight.shift();
+    server.tick(new Map([[a.id, c.cmd]]));
+    for (const e of server.drainEvents()) if (e.type === 'shot') serverShots.push(e);
+  }
   return { serverShots, clientShots };
 }
 

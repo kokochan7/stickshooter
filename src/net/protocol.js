@@ -31,8 +31,8 @@
 //   { t: 'map', map }  an admin changed the map (the match restarts on it)
 //   (an outdated client is closed with code 4002 and a "refresh" reason)
 
-export const GAME_VERSION = '2.12';
-export const PROTOCOL_VERSION = 29; // 29: push-to-talk voice chat (K) (28: live online name sync) (27: in-game chat) (26: 120 Hz tick rate + customizable winLimit) (25: M4A1 silencer)
+export const GAME_VERSION = '2.13';
+export const PROTOCOL_VERSION = 30; // 30: exact CS 1.6 recoil & spray patterns (29: push-to-talk voice chat (K)) (28: live online name sync) (27: in-game chat) (26: 120 Hz tick rate + customizable winLimit)
 export const CHAT_MAX_LEN = 120;
 export function cleanChat(text) {
   return String(text ?? '')
@@ -135,7 +135,7 @@ const OWN = [
   'shotSeed', 'recoilDir', 'delayFire', 'decreaseShotsAt', 'fireHeld', 'altHeld', 'reloadHeld',
   'shellNext', 'resumeZoom', 'resumeZoomAt',
   'nextStab', 'frozenUntil', 'spawnedAt', 'life', 'task', 'defuser', 'useHeld',
-  'nadePin', 'nadeRedrawAt', 'swimming', 'waterJump', 'wjDir', 'burstLeft', 'burstNext', 'silencing', 'silenceEnd', 'ggLevel',
+  'nadePin', 'nadeRedrawAt', 'swimming', 'waterJump', 'wjDir', 'burstLeft', 'burstNext', 'burstSpread', 'silencing', 'silenceEnd', 'ggLevel',
 ];
 // What other clients need to draw, interpolate and list someone.
 const OTHER = [

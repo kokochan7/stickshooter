@@ -76,7 +76,7 @@ export function rangeAim(dist) {
 function stillSpeed(def) {
   const type = def?.accuracy?.type;
   if (type === 'sniper' || type === 'autosniper') return 12;
-  return (def?.runThreshold ?? 140) * 0.6;
+  return Math.max(12, (def?.runThreshold ?? 140) * 0.6);
 }
 
 function wrapAngle(a) {
@@ -384,9 +384,9 @@ export class BotBrain {
       const wob = this.skill.wobble * (0.6 + 0.6 * moving) * far;
       wantYaw += (this.aimErr[0] * far + wob * Math.sin(t * 1.9 + this.wobblePhase[0])) * DEG;
       wantPitch += (this.aimErr[1] * far + wob * 0.6 * Math.sin(t * 2.7 + this.wobblePhase[1])) * DEG;
-      // Spray control: pull down against recoil.
-      wantYaw -= p.punch[1] * DEG * this.skill.spray;
-      wantPitch -= p.punch[0] * DEG * this.skill.spray;
+      // Spray control: pull down against recoil (CS 1.6 bullets fly at aim + 2 * punch).
+      wantYaw -= p.punch[1] * 2 * DEG * this.skill.spray;
+      wantPitch -= p.punch[0] * 2 * DEG * this.skill.spray;
       this.turnTowards(wantYaw, wantPitch, dt);
 
       const err = Math.hypot(wrapAngle(wantYaw - this.yaw), wantPitch - this.pitch);

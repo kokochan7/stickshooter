@@ -31,8 +31,8 @@ export const LAND_SPEED_MUL = 0.8;
 // Bunny hopping tops out at this multiple of the weapon's run speed (CS 1.6's
 // BUNNYJUMP_MAX_SPEED_FACTOR).
 export const BHOP_MAX_SPEED_MUL = 1.7;
-// Recoil is CS 1.6's KickBack, scaled down so sprays are easier to hold.
-export const RECOIL_SCALE = 0.75;
+// Exact CS 1.6 KickBack recoil scale (1.0 = unscaled GoldSrc KickBack).
+export const RECOIL_SCALE = 1;
 // Footstep cadence at full running speed (seconds per step). CS 1.6 plays a
 // step every 300 ms when running and 400 ms when slower; we sit in between,
 // which reads closer to how CS sounds in game. The walk cycle and the gun bob

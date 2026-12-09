@@ -44,7 +44,7 @@ const TAKEOVER_FIELDS = [
   'pos', 'prevPos', 'vel', 'yaw', 'pitch', 'onGround', 'ducked', 'duckAmount', 'prevDuck', 'stepOffset',
   'stamina', 'health', 'armor', 'helmet', 'defuser', 'active', 'lastActive', 'nextAttack', 'deployEnd',
   'reloading', 'reloadEnd', 'shellNext', 'shotsFired', 'pistolAcc', 'accuracy', 'zoom', 'spin', 'tagMul',
-  'swimming', 'waterJump', 'nadePin', 'nadeRedrawAt', 'burstLeft', 'burstNext', 'silencing', 'silenceEnd',
+  'swimming', 'waterJump', 'nadePin', 'nadeRedrawAt', 'burstLeft', 'burstNext', 'burstSpread', 'silencing', 'silenceEnd',
 ];
 
 // A grenade comes one at a time (def.clip is how many you can carry).
@@ -206,7 +206,7 @@ export class Game {
       weapons: emptyWeapons(), active: 'secondary', lastActive: 'primary',
       nextAttack: 0, deployEnd: 0, reloading: false, reloadEnd: 0, shellNext: 0,
       shotsFired: 0, decreaseShotsAt: 0, delayFire: false, pistolAcc: 0.9, accuracy: 0.2, lastFire: -10,
-      punch: [0, 0], prevPunch: [0, 0], recoilDir: 1, shotSeed: 0,
+      punch: [0, 0], prevPunch: [0, 0], recoilDir: -1, shotSeed: 0,
       zoom: 0, resumeZoomAt: 0, resumeZoom: 0,
       spin: 0, fireHeld: false, altHeld: false, reloadHeld: false,
       tagMul: 1, lastHitDir: null, lastAttacker: null, lastHurtTime: -10,
@@ -215,7 +215,7 @@ export class Game {
       roundKills: 0, multi: 0, lastKillAt: -10, god: false,
       spawnedAt: 0,
       nadePin: 0, nadeLob: false, nadeRedrawAt: 0, swimming: false, waterJump: 0,
-      burstLeft: 0, burstNext: 0, silencing: 0, silenceEnd: 0, ggLevel: 0,
+      burstLeft: 0, burstNext: 0, burstSpread: 0, silencing: 0, silenceEnd: 0, ggLevel: 0,
     };
     this.players.push(p);
     return p;
@@ -458,11 +458,11 @@ export class Game {
     }
     p.life++;
     p.spawnedAt = this.time;
-    p.punch = [0, 0]; p.prevPunch = [0, 0];
+    p.punch = [0, 0]; p.prevPunch = [0, 0]; p.recoilDir = -1;
     p.zoom = 0; p.spin = 0; p.reloading = false; p.silencing = 0; p.silenceEnd = 0; p.shotsFired = 0;
     p.tagMul = 1;
     p.nadePin = 0; p.nadeRedrawAt = 0; p.swimming = false; p.waterJump = 0;
-    p.burstLeft = 0;
+    p.burstLeft = 0; p.burstSpread = 0;
     p.task = null;
     p.deployEnd = this.time + 0.3; p.nextAttack = this.time + 0.3; p.nextStab = this.time + 0.3;
     if (this.match.state === 'over') p.frozenUntil = this.match.endsAt + 1;
@@ -971,8 +971,9 @@ export class Game {
     p.spin = 0;
     p.nadePin = 0; // switching away puts the pin back
     p.nadeRedrawAt = 0;
-    p.burstLeft = 0;
-    p.accuracy = 0.2;
+    p.burstLeft = 0; p.burstSpread = 0;
+    p.recoilDir = -1;
+    p.accuracy = def.accuracy.base ?? 0.2;
     p.pistolAcc = def.accuracy.start ?? 0.9;
     this.emit({ type: 'deploy', pid: p.id, weapon: def.id });
   }
@@ -1010,7 +1011,9 @@ export class Game {
         if (p.shotsFired > 15) p.shotsFired = 15;
         p.decreaseShotsAt = t + 0.4;
       }
-      if (p.shotsFired > 0 && t > p.decreaseShotsAt) {
+      if (def.accuracy.type === 'pistol') {
+        p.shotsFired = 0;
+      } else if (p.shotsFired > 0 && t > p.decreaseShotsAt) {
         p.decreaseShotsAt = t + 0.0225;
         p.shotsFired--;
       }
@@ -1382,37 +1385,66 @@ export class Game {
     p.lastMelee = t;
   }
 
-  // Effective weapon stats (overlays silencer damage/rangeMod/spread/kick when attached).
-  shotDef(def, w) {
-    return def.silencer && w?.silenced ? { ...def, ...def.silencer, silenced: true } : def;
+  // Effective weapon stats (overlays silencer & burst damage/rangeMod/spread when active).
+  shotDef(def, w, burstShot = false) {
+    let eff = def.silencer && w?.silenced ? { ...def, ...def.silencer, silenced: true } : def;
+    if (def.burst && w?.burst) {
+      if (def.burst.damage !== undefined || (burstShot && def.burst.followRangeMod !== undefined)) {
+        eff = {
+          ...eff,
+          ...(def.burst.damage !== undefined ? { damage: def.burst.damage } : null),
+          ...(burstShot && def.burst.followRangeMod !== undefined ? { rangeMod: def.burst.followRangeMod } : null),
+        };
+      }
+    }
+    return eff;
   }
 
-  // burstShot: a follow-up round of a burst (the trigger isn't pulled).
+  // CS 1.6 FireBullets circular gaussian pellet sample (x^2 + y^2 <= 1).
+  samplePellet(rand, spread) {
+    let x, y;
+    do {
+      x = rand() - 0.5 + rand() - 0.5;
+      y = rand() - 0.5 + rand() - 0.5;
+    } while (x * x + y * y > 1);
+    return [x * spread, y * spread];
+  }
+
+  // burstShot: a follow-up round of a burst (CS 1.6 CBasePlayerWeapon::FireRemaining).
   fire(p, w, def, burstShot = false) {
     const t = this.time;
     p.reloading = false;
     w.clip--;
 
-    const eff = this.shotDef(def, w);
+    const eff = this.shotDef(def, w, burstShot);
     const state = this.moveState(p, eff);
-    const spread = this.currentSpread(p, eff, state);
-    if (def.burst && w.burst && !burstShot) p.burstLeft = Math.min(def.burst.shots - 1, w.clip);
-
-    // Update the accuracy state for the next shot.
-    const acc = eff.accuracy;
-    if (acc.type === 'rifle') {
-      p.delayFire = true;
-      p.accuracy = this.rifleAccuracy(p, acc);
-    } else if (acc.type === 'pistol') {
-      p.pistolAcc = this.nextPistolAcc(p, acc);
+    const kickState = this.kickMoveState(p, eff);
+    const spread = burstShot ? (def.burst?.followSpread ?? p.burstSpread) : this.currentSpread(p, eff, state);
+    if (def.burst && w.burst && !burstShot) {
+      p.burstLeft = Math.min(def.burst.shots - 1, w.clip);
+      p.burstSpread = def.burst.followSpread ?? spread;
     }
-    p.shotsFired++;
-    p.lastFire = t;
+
+    // Update the accuracy state for the next shot (FireRemaining skips this).
+    if (!burstShot) {
+      const acc = eff.accuracy;
+      if (acc.type === 'rifle') {
+        p.delayFire = true;
+        p.accuracy = this.rifleAccuracy(p, acc);
+      } else if (acc.type === 'pistol') {
+        p.pistolAcc = this.nextPistolAcc(p, acc);
+      }
+      p.shotsFired++;
+      p.lastFire = t;
+    }
     const rand = shotRng(p.id, p.shotSeed++);
 
-    // Fire direction = view angles + punch (like GoldSrc).
-    const yaw = p.yaw + p.punch[1] * DEG;
-    const pitch = p.pitch + p.punch[0] * DEG;
+    // Exact GoldSrc / CS 1.6 fire direction:
+    // PM_CheckParameters copies (cmd.viewangles + punchangle) into pev->v_angle,
+    // and every weapon calls UTIL_MakeVectors(pev->v_angle + pev->punchangle),
+    // so bullets fly at (aim + 2 * punch) while the camera kicks by (aim + 1 * punch).
+    const yaw = p.yaw + p.punch[1] * 2 * DEG;
+    const pitch = p.pitch + p.punch[0] * 2 * DEG;
     const fwd = aimDir(yaw, pitch);
     const right = rightVec(yaw);
     const up = cross(right, fwd);
@@ -1420,11 +1452,14 @@ export class Game {
 
     const pellets = eff.pellets ?? 1;
     if (this.replaying) {
-      // Match the 4 rand() draws per pellet in the trace loop below so kick()
+      // Match the exact rand() draws in the trace loop below so kick()
       // receives the exact same RNG state as the server and live prediction.
-      for (let i = 0; i < pellets * 4; i++) rand();
-      this.kick(p, eff, state, rand);
-      this.afterShot(p, def);
+      for (let i = 0; i < pellets; i++) {
+        if (eff.pellets) this.samplePellet(rand, eff.pelletSpread);
+        else { rand(); rand(); rand(); rand(); }
+      }
+      if (!burstShot) this.kick(p, eff, kickState, rand);
+      this.afterShot(p, def, burstShot);
       return;
     }
 
@@ -1438,8 +1473,7 @@ export class Game {
     for (let i = 0; i < pellets; i++) {
       let x, y;
       if (eff.pellets) {
-        x = (rand() - 0.5 + rand() - 0.5) * eff.pelletSpread * 2;
-        y = (rand() - 0.5 + rand() - 0.5) * eff.pelletSpread * 2;
+        [x, y] = this.samplePellet(rand, eff.pelletSpread);
       } else {
         x = (rand() - 0.5 + rand() - 0.5) * spread;
         y = (rand() - 0.5 + rand() - 0.5) * spread;
@@ -1473,18 +1507,23 @@ export class Game {
       }
     }
 
-    this.kick(p, eff, state, rand);
-    this.afterShot(p, def);
+    if (!burstShot) this.kick(p, eff, kickState, rand);
+    this.afterShot(p, def, burstShot);
   }
 
-  afterShot(p, def) {
+  afterShot(p, def, burstShot = false) {
     const t = this.time;
     const w = p.weapons[p.active];
     if (def.burst && w?.burst) {
-      // Mid-burst: the next round comes after the gap; after the last one
-      // the gun waits out the burst cycle.
-      if (p.burstLeft > 0) { p.burstNext = t + def.burst.gap; p.nextAttack = t + def.burst.gap; }
-      else p.nextAttack = t + def.burst.cycle;
+      // CS 1.6 burst: shot 1 sets nextAttack = t + cycle (0.5 Glock / 0.55 FAMAS)
+      // and schedules shot 2 at t + gap (0.1 / 0.05). Follow-up shots (FireRemaining)
+      // schedule the 3rd shot at t + gap2 (0.1) without pushing nextAttack back.
+      if (!burstShot) {
+        p.nextAttack = t + def.burst.cycle;
+        if (p.burstLeft > 0) p.burstNext = t + def.burst.gap;
+      } else if (p.burstLeft > 0) {
+        p.burstNext = t + (def.burst.gap2 ?? def.burst.gap);
+      }
       return;
     }
     // Fire rate: keep the cadence exact across 120 Hz ticks.
@@ -1508,13 +1547,29 @@ export class Game {
     return 'stand';
   }
 
+  // CS 1.6 KickBack checks velocity.Length2D() > 0 (any horizontal movement).
+  // Rifles check movement before !FL_ONGROUND; SMGs & M249 check !FL_ONGROUND first.
+  kickMoveState(p, def) {
+    const hspeed = Math.hypot(p.vel[0], p.vel[2]) / U;
+    if (p.swimming) return 'run';
+    if (def.kickAirFirst) {
+      if (!p.onGround) return 'air';
+      if (hspeed > 0) return 'run';
+    } else {
+      if (hspeed > 0) return 'run';
+      if (!p.onGround) return 'air';
+    }
+    if (p.ducked) return 'duck';
+    return 'stand';
+  }
+
   rifleAccuracy(p, acc) {
-    // First shot is the most accurate; it gets worse as the spray goes on.
-    // CS 1.6 divides whole numbers here (shots^3 / 200 for the AK), which
-    // rounds down: the first few bullets of a burst stay just as tight, then
-    // the spread jumps. Only the MP5 divides by 220.1 and grows smoothly.
+    // First shot uses the weapon's base m_flAccuracy (0.2 for rifles/TMP/P90/M249,
+    // 0.15 for MAC-10, 0.0 for MP5/UMP45). CS 1.6 divides whole numbers here
+    // (shots^3 / 200 for the AK), which rounds down: the first few bullets of a
+    // burst stay just as tight, then spread jumps. Only the MP5 divides by 220.1.
     const n = p.shotsFired;
-    if (n === 0) return Math.min(0.2, acc.offset);
+    if (n === 0) return acc.base ?? 0.2;
     const q = Math.pow(n, acc.pow) / acc.div;
     return Math.min(acc.max, (Number.isInteger(acc.div) ? Math.floor(q) : q) + acc.offset);
   }
@@ -1559,9 +1614,19 @@ export class Game {
       const sp = def.autoSpread;
       const a = Math.min(0.98, acc.base + acc.rate * (now - p.lastFire));
       const hspeed = Math.hypot(p.vel[0], p.vel[2]) / U;
+      if (sp.scaleAll) {
+        // CS 1.6 G3SG1: adds +0.025 unscoped before scaling everything by (1 - a).
+        let base;
+        if (state === 'air') base = sp.air;
+        else if (hspeed > 0) base = sp.run;
+        else if (p.ducked) base = sp.duck;
+        else base = sp.stand;
+        return (base + (p.zoom === 0 ? sp.unscoped : 0)) * (1 - a);
+      }
+      // CS 1.6 SG550: flat 0.15 while moving, otherwise scaled by (1 - a), then +0.025 unscoped.
       let spread;
       if (state === 'air') spread = sp.air * (1 - a);
-      else if (hspeed > 10) spread = sp.run;
+      else if (hspeed > 0) spread = sp.run;
       else if (p.ducked) spread = sp.duck * (1 - a);
       else spread = sp.stand * (1 - a);
       return spread + (p.zoom === 0 ? sp.unscoped : 0);
@@ -1571,14 +1636,17 @@ export class Game {
 
   kick(p, def, state, rand = this.rand) {
     const k = def.kick;
-    // Same pattern shape as CS 1.6, all of it scaled by RECOIL_SCALE.
     const R = RECOIL_SCALE;
     if (k.punch) {
-      const range = state === 'air' && k.airPunch ? k.airPunch : k.punch;
-      // Auto snipers: part of the punch still on screen adds to the next
-      // one, and it kicks a little to either side (CS G3SG1/SG550).
-      const carry = k.punchCarry ? p.punch[0] * k.punchCarry : 0;
-      p.punch[0] += (range[0] + rand() * (range[1] - range[0])) * R + carry;
+      const range = (!p.onGround || state === 'air') && k.airPunch ? k.airPunch : k.punch;
+      const raw = k.intPunch
+        ? range[0] + Math.floor(rand() * (range[1] - range[0] + 1))
+        : range[0] + rand() * (range[1] - range[0]);
+      // CS 1.6 G3SG1/SG550: punchangle.x -= rand + punchangle.x * 0.25 (since
+      // GoldSrc punchangle.x is negative when kicking up, this subtracts 25% of
+      // the current punch, damping consecutive kicks instead of compounding them).
+      const damp = k.punchDamp ? p.punch[0] * k.punchDamp : 0;
+      p.punch[0] += raw * R - damp;
       if (k.punchSide) p.punch[1] += (rand() * 2 - 1) * k.punchSide * R;
       return;
     }

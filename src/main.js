@@ -87,9 +87,7 @@ const { icons, glyphs } = renderGunIcons(view.renderer);
 hud.glyphs = glyphs;
 const buyMenu = new BuyMenu(icons, (item) => pendingActions.push({ type: 'buy', item }));
 const settingsPanel = new SettingsPanel(settings, onSettingChange);
-// The camera eases toward the view punch over SHAKE_EASE seconds instead of
-// snapping to it, so each shot rolls the view rather than jolting it.
-const SHAKE_EASE = 0.035;
+// Explosion rumble offset (decays back to 0); gun recoil punch applies directly like CS 1.6.
 let shakeP = 0, shakeY = 0;
 let curFov = settings.fov;
 let chaseDist = 2.6;
@@ -1910,10 +1908,10 @@ function updateView(dt, alpha) {
     const pz = lerp(me.prevPos[2], me.pos[2], alpha) + (err ? err[2] : 0);
     punchP = lerp(me.prevPunch[0], me.punch[0], alpha) * DEG;
     punchY = lerp(me.prevPunch[1], me.punch[1], alpha) * DEG;
-    const ease = 1 - Math.exp(-dt / SHAKE_EASE);
-    shakeP += (punchP - shakeP) * ease;
-    shakeY += (punchY - shakeY) * ease;
-    cam.rotation.set(input.pitch + shakeP, input.yaw + shakeY, 0);
+    const shakeDecay = Math.exp(-dt * 12);
+    shakeP *= shakeDecay;
+    shakeY *= shakeDecay;
+    cam.rotation.set(input.pitch + punchP + shakeP, input.yaw + punchY + shakeY, 0);
     cam.position.set(px, py, pz);
     const def = game.activeDef(me);
     if (def?.zoomLevels && me.zoom > 0) {
@@ -2053,10 +2051,9 @@ function updateView(dt, alpha) {
     }
     let reloadFrac = null;
     if (me.reloading && def && !def.shellReload) reloadFrac = 1 - (me.reloadEnd - gunTime()) / def.reload;
-    // The part of the recoil the camera isn't showing (screen shake setting)
-    // moves the crosshair, so it still marks where the next bullet goes.
-    const f = (innerHeight / 2) / Math.tan((fov * DEG) / 2);
-    const chOffset = me.alive ? [-Math.tan(punchY - shakeY) * f, -Math.tan(punchP - shakeP) * f] : null;
+    // CS 1.6 keeps the crosshair dead center (expanding dynamically with spread & recoil)
+    // while camera kicks 1x punch and bullets rise 2x punch (1x above the crosshair).
+    const chOffset = null;
     // Spectating in first person shows their crosshair (and scope) instead.
     let eye = null;
     if (!me.alive && specT && spec.mode === 'eye') {
