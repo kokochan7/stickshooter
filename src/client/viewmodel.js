@@ -211,15 +211,17 @@ export class ViewModel {
     if (!visible || !this.gun) return;
     this.silenced = !!silenced;
 
-    // Sway opposite to mouse motion.
-    this.swayX.v += -mouseDX * 0.0009;
-    this.swayY.v += mouseDY * 0.0009;
+    // Sway opposite to mouse motion (clamped so high-polling-rate flicks stay crisp).
+    const mdx = Math.max(-55, Math.min(55, mouseDX));
+    const mdy = Math.max(-55, Math.min(55, mouseDY));
+    this.swayX.v += -mdx * 0.0009;
+    this.swayY.v += mdy * 0.0009;
     const sx = Math.max(-0.04, Math.min(0.04, this.swayX.update(dt)));
     const sy = Math.max(-0.04, Math.min(0.04, this.swayY.update(dt)));
 
-    // Walk bob: one dip per footstep, side to side over two.
+    // Walk bob: one dip per footstep, side to side over two (frame-rate independent).
     const k = onGround ? Math.min(1, speed / 6) : 0;
-    this.bobAmt += (k - this.bobAmt) * Math.min(1, dt * 8);
+    this.bobAmt += (k - this.bobAmt) * (1 - Math.exp(-dt * 10));
     if (onGround) this.bobT += dt * stepRate(speed);
     const bobX = Math.sin(this.bobT) * 0.012 * this.bobAmt * this.motion;
     const bobY = -Math.abs(Math.sin(this.bobT)) * 0.014 * this.bobAmt * this.motion;
@@ -232,13 +234,13 @@ export class ViewModel {
     // Reload pose (see reloadPose); blended so an interrupted reload eases out.
     if (reloading && this.reloadT >= 0) this.reloadT += dt;
     else this.reloadT = -1;
-    this.reloadBlend += ((this.reloadT >= 0 ? 1 : 0) - this.reloadBlend) * Math.min(1, dt * 10);
+    this.reloadBlend += ((this.reloadT >= 0 ? 1 : 0) - this.reloadBlend) * (1 - Math.exp(-dt * 12));
     const rp = this.reloadPose();
 
     // Silencer attach/detach pose (M4A1 Mouse 2).
     if (silencing && this.silT >= 0) this.silT += dt;
     else this.silT = -1;
-    this.silBlend += ((this.silT >= 0 ? 1 : 0) - this.silBlend) * Math.min(1, dt * 10);
+    this.silBlend += ((this.silT >= 0 ? 1 : 0) - this.silBlend) * (1 - Math.exp(-dt * 12));
     const sp = this.silencePose();
     const slap = this.slap.update(dt);
 

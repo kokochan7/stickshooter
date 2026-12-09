@@ -73,6 +73,42 @@ test('walking up and down stairs glides smoothly with no vertical camera dips or
   assert.ok(maxDownJump < 0.06, `camera jumped too abruptly descending stairs: ${maxDownJump}`);
 });
 
+test('mid-air crouch-jump and uncrouch keep camera eye height continuous without snapping', async () => {
+  const { STAND_EYE, DUCK_EYE } = await import('../src/sim/constants.js');
+  const g = new Game(MAPS.yard, { mode: 'ffa' });
+  const p = g.addPlayer({ name: 'DuckJumper' });
+  g.spawn(p);
+  p.frozenUntil = 0;
+  p.pos = [-19.5, 0, 4.55];
+  p.prevPos = [-19.5, 0, 4.55];
+  p.vel = [0, 0, 0];
+  p.onGround = true;
+
+  const eyeY = (alpha) => {
+    const duck = lerp(p.prevDuck, p.duckAmount, alpha);
+    const eye = STAND_EYE + (DUCK_EYE - STAND_EYE) * duck;
+    return sampleCamY(p, alpha) + eye;
+  };
+
+  // Jump up and let player rise cleanly into the air.
+  g.tick(new Map([[p.id, { ...emptyCmd(), jump: true }]]));
+  for (let i = 0; i < 15; i++) g.tick(new Map([[p.id, emptyCmd()]]));
+  assert.equal(p.onGround, false);
+
+  const beforeDuck = eyeY(1);
+  // Press duck in mid-air (crouch-jump leg tuck).
+  g.tick(new Map([[p.id, { ...emptyCmd(), duck: true }]]));
+  assert.equal(p.ducked, true);
+  assert.ok(Math.abs(eyeY(0) - beforeDuck) < 0.05, `mid-air duck popped camera: ${eyeY(0) - beforeDuck}`);
+
+  for (let i = 0; i < 6; i++) g.tick(new Map([[p.id, { ...emptyCmd(), duck: true }]]));
+  const beforeUnduck = eyeY(1);
+  // Release duck in mid-air.
+  g.tick(new Map([[p.id, emptyCmd()]]));
+  assert.equal(p.ducked, false);
+  assert.ok(Math.abs(eyeY(0) - beforeUnduck) < 0.05, `mid-air uncrouch popped camera: ${eyeY(0) - beforeUnduck}`);
+});
+
 test('voice chat default keybind is K and exposed in controls', () => {
   assert.equal(DEFAULT_BINDS.voice, 'KeyK');
   assert.ok(typeof BIND_LABELS.voice === 'string' && BIND_LABELS.voice.length > 0);

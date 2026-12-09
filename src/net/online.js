@@ -247,9 +247,10 @@ export class OnlineSession {
         this.offset = lerp(this.offset, sample, 0.02);
       }
     } else {
-      // Lower-latency packet (closer to true min latency): trust the sample.
+      // Lower-latency packet: ease toward the cleaner clock smoothly when close
+      // so remote players don't micro-skip forward on a fast packet.
       this.stallMisses = 0;
-      this.offset = sample;
+      this.offset = lateness > -0.08 ? lerp(this.offset, sample, 0.25) : sample;
     }
   }
 
@@ -476,6 +477,10 @@ export class OnlineSession {
       b = snaps[i];
     }
     const f = b.time > a.time ? Math.max(0, Math.min(1, (t - a.time) / (b.time - a.time))) : 1;
+    // If viewTime briefly outruns the newest snapshot due to network jitter,
+    // carry moving remote players forward along velocity for up to 45 ms
+    // instead of micro-freezing them for 1-2 frames.
+    const extra = t > newest ? Math.min(0.045, t - newest) : 0;
     for (const p of this.game.players) {
       if (p.id === this.myId) continue;
       const sa = a.players.get(p.id) ?? b.players.get(p.id);
@@ -484,10 +489,16 @@ export class OnlineSession {
       // Don't slide someone across the map when they respawn or a round restarts.
       const jumped = sa.alive !== sb.alive || Math.hypot(sa.pos[0] - sb.pos[0], sa.pos[2] - sb.pos[2]) > 4;
       const k = jumped ? 1 : f;
-      const pos = [lerp(sa.pos[0], sb.pos[0], k), lerp(sa.pos[1], sb.pos[1], k), lerp(sa.pos[2], sb.pos[2], k)];
-      p.pos = pos;
-      p.prevPos = pos;
-      p.vel = [lerp(sa.vel[0], sb.vel[0], k), lerp(sa.vel[1], sb.vel[1], k), lerp(sa.vel[2], sb.vel[2], k)];
+      const vx = lerp(sa.vel[0], sb.vel[0], k);
+      const vy = lerp(sa.vel[1], sb.vel[1], k);
+      const vz = lerp(sa.vel[2], sb.vel[2], k);
+      const ext = !jumped && sb.alive ? extra : 0;
+      const x = lerp(sa.pos[0], sb.pos[0], k) + vx * ext;
+      const y = lerp(sa.pos[1], sb.pos[1], k) + (sb.onGround ? 0 : vy * ext);
+      const z = lerp(sa.pos[2], sb.pos[2], k) + vz * ext;
+      p.pos[0] = x; p.pos[1] = y; p.pos[2] = z;
+      p.prevPos[0] = x; p.prevPos[1] = y; p.prevPos[2] = z;
+      p.vel[0] = vx; p.vel[1] = vy; p.vel[2] = vz;
       p.yaw = lerpAngle(sa.yaw, sb.yaw, k);
       p.pitch = lerp(sa.pitch, sb.pitch, k);
       p.duckAmount = lerp(sa.duckAmount, sb.duckAmount, k);

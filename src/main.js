@@ -91,6 +91,8 @@ const settingsPanel = new SettingsPanel(settings, onSettingChange);
 // snapping to it, so each shot rolls the view rather than jolting it.
 const SHAKE_EASE = 0.035;
 let shakeP = 0, shakeY = 0;
+let curFov = settings.fov;
+let chaseDist = 2.6;
 
 // Phones and tablets: on-screen controls, no pointer lock.
 const TOUCH = isTouchDevice();
@@ -1966,12 +1968,13 @@ function updateView(dt, alpha) {
     const t = specT;
     const tx = lerp(t.prevPos[0], t.pos[0], alpha), ty = lerp(t.prevPos[1], t.pos[1], alpha) + 1.55, tz = lerp(t.prevPos[2], t.pos[2], alpha);
     const f = [-Math.sin(t.yaw), -Math.cos(t.yaw)];
-    // Pull back 2.6 m, less if a wall is in the way.
+    // Pull back 2.6 m, less if a wall is in the way (eased so walls don't snap the cam).
     const bx = -f[0], bz = -f[1], by = 0.35;
     const len = Math.hypot(bx, by, bz);
     const hit = game.world.raycast(tx, ty, tz, bx / len, by / len, bz / len, 2.6);
-    const back = hit ? Math.max(0.3, hit.t - 0.25) : 2.6;
-    cam.position.set(tx + (bx / len) * back, ty + (by / len) * back, tz + (bz / len) * back);
+    const wantBack = hit ? Math.max(0.3, hit.t - 0.25) : 2.6;
+    chaseDist = wantBack < chaseDist ? wantBack : chaseDist + (wantBack - chaseDist) * (1 - Math.exp(-dt * 12));
+    cam.position.set(tx + (bx / len) * chaseDist, ty + (by / len) * chaseDist, tz + (bz / len) * chaseDist);
     cam.rotation.set(t.pitch * 0.6 - 0.12, t.yaw, 0);
     audio.setListener(tx, ty, tz, t.yaw);
   } else if (me && !me.alive && mode !== 'menu') {
@@ -1991,8 +1994,13 @@ function updateView(dt, alpha) {
     cam.rotation.set(-0.42, menuAngle, 0);
     audio.setListener(cam.position.x, cam.position.y, cam.position.z, menuAngle);
   }
-  view.setFov(fov);
-  input.sensScale = fov / settings.fov;
+  // Sniper scopes snap crisply behind the scope overlay; red-dot / unzoom eases smoothly.
+  const activeDef = me && me.alive ? game.activeDef(me) : specT ? game.activeDef(specT) : null;
+  const sniperSnap = !!activeDef?.scope && ((me?.alive ? me.zoom : specT?.zoom) > 0);
+  if (sniperSnap || Math.abs(fov - curFov) < 0.05) curFov = fov;
+  else curFov += (fov - curFov) * (1 - Math.exp(-dt * 26));
+  view.setFov(curFov);
+  input.sensScale = curFov / settings.fov;
   view.setUnderwater(underwater);
   audio.setUnderwater(underwater);
   if (underwaterEl.classList.contains('on') !== underwater) underwaterEl.classList.toggle('on', underwater);
@@ -2314,7 +2322,6 @@ function netFrame(dt) {
       if (++steps >= 24) { acc = 0; break; }
     }
   }
-  net.interpolate();
   game.time = net.serverTime();
   stepNades(dt);
   for (const e of net.drainEvents()) handleEvent(e);
@@ -2441,6 +2448,7 @@ function frame(now) {
       orbitMenuCamera(rdt);
       view.render();
     } else {
+      if (net) net.interpolate();
       updateView(rdt, Math.min(1, acc / TICK_DT));
       view.render();
     }

@@ -3,7 +3,7 @@
 import {
   GRAVITY, JUMP_SPEED, ACCELERATE, AIR_ACCELERATE, AIR_WISH_CAP, FRICTION, STOP_SPEED,
   DUCK_SPEED_MUL, WALK_SPEED_MUL, STEP_HEIGHT, PLAYER_RADIUS, STAND_HEIGHT, DUCK_HEIGHT,
-  DUCK_TIME, LAND_SPEED_MUL, JUMP_STAMINA_TIME, BHOP_MAX_SPEED_MUL, STAND_EYE,
+  DUCK_TIME, LAND_SPEED_MUL, JUMP_STAMINA_TIME, BHOP_MAX_SPEED_MUL, STAND_EYE, DUCK_EYE,
   SWIM_DEPTH, SWIM_SPEED_MUL, SWIM_FRICTION, SWIM_ACCELERATE, FLOAT_EYE, BUOYANCY,
   SWIM_PITCH_DEADZONE, WATER_JUMP_TIME,
 } from './constants.js';
@@ -159,9 +159,21 @@ function moveInner(world, p, cmd, dt, maxSpeed, waterY) {
   const wantDuck = !!cmd.duck;
   if (wantDuck) {
     if (!p.onGround) {
-      // Duck-jump: tuck legs instantly in the air.
-      if (!p.ducked) { p.ducked = true; p.pos[1] += STAND_HEIGHT - DUCK_HEIGHT; p.duckAmount = 1;
-        if (hullOverlaps(world, p.pos[0], p.pos[1], p.pos[2], DUCK_HEIGHT)) { p.pos[1] -= STAND_HEIGHT - DUCK_HEIGHT; }
+      // Duck-jump: tuck legs instantly in the air while keeping camera eye height smooth.
+      if (!p.ducked) {
+        const rise = STAND_HEIGHT - DUCK_HEIGHT;
+        p.ducked = true;
+        p.pos[1] += rise;
+        p.duckAmount = 1;
+        if (hullOverlaps(world, p.pos[0], p.pos[1], p.pos[2], DUCK_HEIGHT)) {
+          p.pos[1] -= rise;
+        } else {
+          if (p.prevPos) p.prevPos[1] += rise;
+          p.prevDuck = 1;
+          const netEye = rise - (STAND_EYE - DUCK_EYE);
+          p.stepOffset = Math.max(-STEP_CLAMP, Math.min(STEP_CLAMP, (p.stepOffset ?? 0) + netEye));
+          p.prevStepOffset = (p.prevStepOffset ?? 0) + netEye;
+        }
       }
     } else {
       p.duckAmount = Math.min(1, p.duckAmount + dt / DUCK_TIME);
@@ -176,6 +188,11 @@ function moveInner(world, p, cmd, dt, maxSpeed, waterY) {
         const drop = STAND_HEIGHT - DUCK_HEIGHT;
         if (!hullOverlaps(world, p.pos[0], p.pos[1] - drop, p.pos[2], STAND_HEIGHT)) {
           p.ducked = false; p.pos[1] -= drop; p.duckAmount = 0;
+          if (p.prevPos) p.prevPos[1] -= drop;
+          p.prevDuck = 0;
+          const netEye = -(drop - (STAND_EYE - DUCK_EYE));
+          p.stepOffset = Math.max(-STEP_CLAMP, Math.min(STEP_CLAMP, (p.stepOffset ?? 0) + netEye));
+          p.prevStepOffset = (p.prevStepOffset ?? 0) + netEye;
         } else if (!hullOverlaps(world, p.pos[0], p.pos[1], p.pos[2], STAND_HEIGHT)) {
           p.ducked = false;
         }

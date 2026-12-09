@@ -371,7 +371,9 @@ export class GameView {
     const packOn = carrier && carrier.id !== hiddenId && carrier.active !== 'c4' ? carrier.id : null;
     for (const [id, v] of this.views) v.man.setBackpack?.(id === packOn);
 
-    const seen = new Set();
+    const seen = (this._seenHostages ??= new Set());
+    seen.clear();
+    const hk = 1 - Math.exp(-dt * 18);
     for (const h of game.hostages) {
       if (h.state === 'rescued' || h.state === 'dead') continue; // dead ones vanish like players
       seen.add(h.id);
@@ -386,13 +388,14 @@ export class GameView {
         this.hostageViews.set(h.id, v);
       }
       // Smooth toward the sim position (it moves at 120 Hz locally, 30 Hz online).
-      const k = Math.min(1, dt * 18);
-      v.x += (h.pos[0] - v.x) * k; v.y += (h.pos[1] - v.y) * k; v.z += (h.pos[2] - v.z) * k;
+      v.x += (h.pos[0] - v.x) * hk; v.y += (h.pos[1] - v.y) * hk; v.z += (h.pos[2] - v.z) * hk;
       if (Math.hypot(h.pos[0] - v.x, h.pos[2] - v.z) > 3) { v.x = h.pos[0]; v.y = h.pos[1]; v.z = h.pos[2]; }
       v.man.update({ x: v.x, y: v.y, z: v.z, yaw: h.yaw, pitch: 0, vx: h.vel[0], vz: h.vel[2], duck: 0, onGround: true, reloading: false, spin: 0 }, dt);
       v.shadow.position.set(v.x, this.groundBelow(v.x, v.y, v.z) + 0.01, v.z);
     }
-    for (const id of [...this.hostageViews.keys()]) if (!seen.has(id)) this.removeHostage(id);
+    if (this.hostageViews.size !== seen.size) {
+      for (const id of this.hostageViews.keys()) if (!seen.has(id)) this.removeHostage(id);
+    }
 
     if (this.waterMat) {
       this.waterMat.map.offset.x = (game.time * 0.02) % 1;
@@ -496,7 +499,9 @@ export class GameView {
   // Guns on the ground: lying on their side, spinning while they fall, and
   // blinking for the last two seconds before they vanish.
   syncDrops(drops, time) {
-    const seen = new Set();
+    if (!drops.length && !this.dropViews.size) return;
+    const seen = (this._seenDrops ??= new Set());
+    seen.clear();
     for (const d of drops) {
       seen.add(d.id);
       let g = this.dropViews.get(d.id);
@@ -511,14 +516,18 @@ export class GameView {
       const left = d.expiresAt - time;
       g.visible = left > 2 || Math.floor(left * 8) % 2 === 0;
     }
-    for (const [id, g] of this.dropViews) {
-      if (!seen.has(id)) { this.scene.remove(g); this.dropViews.delete(id); }
+    if (this.dropViews.size !== seen.size) {
+      for (const [id, g] of this.dropViews) {
+        if (!seen.has(id)) { this.scene.remove(g); this.dropViews.delete(id); }
+      }
     }
   }
 
   // Grenades in flight, spinning. alpha blends the last two sim positions.
   syncNades(nades, alpha, time) {
-    const seen = new Set();
+    if (!nades.length && !this.nadeViews.size) return;
+    const seen = (this._seenNades ??= new Set());
+    seen.clear();
     for (const n of nades) {
       seen.add(n.id);
       let g = this.nadeViews.get(n.id);
@@ -532,8 +541,10 @@ export class GameView {
       g.position.set(pp[0] + (n.pos[0] - pp[0]) * alpha, pp[1] + (n.pos[1] - pp[1]) * alpha - 0.05, pp[2] + (n.pos[2] - pp[2]) * alpha);
       if (!n.rest) g.rotation.set(time * 11 + n.id, time * 3, time * 7);
     }
-    for (const [id, g] of this.nadeViews) {
-      if (!seen.has(id)) { this.scene.remove(g); this.nadeViews.delete(id); }
+    if (this.nadeViews.size !== seen.size) {
+      for (const [id, g] of this.nadeViews) {
+        if (!seen.has(id)) { this.scene.remove(g); this.nadeViews.delete(id); }
+      }
     }
   }
 
